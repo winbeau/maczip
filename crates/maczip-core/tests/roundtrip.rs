@@ -826,13 +826,34 @@ fn rename_and_add_in_place() {
     // 访达做的 zip：正主改名后，__MACOSX 里的元数据条目跟着改
     let dz = tmp.path().join("ditto.zip");
     run(Command::new("xattr").arg("-w").arg("com.example.note").arg("hello").arg(tree.join("读我.txt")));
+    // a/b 里面也挑一个文件加上扩展属性，这样 __MACOSX 里一定有 a/b 下面的元数据条目。
+    // 不加的话有没有要看这台机器会不会自动给新文件加属性（开发机会，CI 的机器不会）。
+    fn first_file(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        let mut items: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+        items.sort();
+        items.iter().find(|p| p.symlink_metadata().map(|m| m.is_file()).unwrap_or(false)).cloned().or_else(|| items.iter().filter(|p| p.is_dir()).find_map(|p| first_file(p)))
+    }
+    let inner = first_file(&tree.join("a/b")).expect("a/b 里应当有文件");
+    run(Command::new("xattr").arg("-w").arg("com.example.note").arg("hello").arg(&inner));
+    let inner = inner.strip_prefix(tree.join("a/b")).unwrap();
+    let shadow = match inner.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => format!("{}/._{}", parent.display(), inner.file_name().unwrap().to_string_lossy()),
+        None => format!("._{}", inner.file_name().unwrap().to_string_lossy()),
+    };
     run(Command::new("ditto").arg("-c").arg("-k").arg("--sequesterRsrc").arg("--keepParent").arg(&tree).arg(&dz));
+    let contains = |raw: &[u8], needle: &str| raw.windows(needle.len()).any(|w| w == needle.as_bytes());
+    let before = std::fs::read(&dz).unwrap();
+    assert!(contains(&before, &format!("__MACOSX/样本 sample/a/b/{shadow}")), "ditto 应当为带属性的文件生成元数据条目");
+    let had_dir = contains(&before, "__MACOSX/样本 sample/a/b/c/");
     check_edit(&tmp, &tree, &extra, &dz, None, "ditto.zip");
     // 名字原样存在 zip 的目录里（unzip 列目录时会把中文打成问号，所以直接在文件里找）
     let raw = std::fs::read(&dz).unwrap();
-    let has = |needle: &str| raw.windows(needle.len()).any(|w| w == needle.as_bytes());
+    let has = |needle: &str| contains(&raw, needle);
     assert!(has("__MACOSX/样本 sample/._说明.txt"), "元数据条目应当跟着改名");
-    assert!(has("__MACOSX/样本 sample/a/乙 renamed/c/"), "元数据目录应当跟着改名，并且还是目录");
+    assert!(has(&format!("__MACOSX/样本 sample/a/乙 renamed/{shadow}")), "文件夹改名后，里面文件的元数据条目应当跟着换路径");
+    if had_dir {
+        assert!(has("__MACOSX/样本 sample/a/乙 renamed/c/"), "元数据目录应当跟着改名，并且还是目录");
+    }
     // （符号链接“链接”的内容就是“读我.txt”这几个字，所以要带着上一级目录一起找）
     assert!(!has("sample/读我.txt") && !has("sample/._读我.txt") && !has("sample/a/b/"), "旧名字不应该还留在包里");
     run(Command::new("unzip").arg("-tq").arg(&dz));
