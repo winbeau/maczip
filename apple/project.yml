@@ -1,0 +1,116 @@
+# Xcode 工程的定义。MacZip.xcodeproj 由 xcodegen 从这个文件生成，改工程设置改这里。
+# 生成前先运行 scripts/build-core.sh，它产出 Generated/ 里的静态库和 Swift 绑定。
+name: MacZip
+options:
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hans
+  groupSortPosition: top
+
+# 应用的名字、标识、版本号只在 Config/App.xcconfig 里定义一次
+configFiles:
+  Debug: Config/App.xcconfig
+  Release: Config/App.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    # 没有开发者证书，用临时签名（只能在本机运行）。有 Developer ID 后改这三项即可。
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: YES
+    GENERATE_INFOPLIST_FILE: NO
+    # 静态库默认只有本机架构；要通用二进制先用 build-core.sh --universal，再把这项设成 NO
+    ONLY_ACTIVE_ARCH: YES
+    DEAD_CODE_STRIPPING: YES
+    # Rust 引擎：模块映射、头文件和静态库都在 Generated/
+    SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/Generated
+    LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/Generated
+
+targets:
+  # 主程序：不进沙盒，因为要把文件解压到压缩包旁边
+  MacZip:
+    type: application
+    platform: macOS
+    sources:
+      - path: MacZip
+        excludes:
+          - Info.plist
+          - AppIcon.icon
+          - DocIconPresets
+      - path: MacZip/AppIcon.icon
+        type: file
+        buildPhase: resources
+      # 压缩包图标的预设底图，整个文件夹原样放进 Resources
+      - path: MacZip/DocIconPresets
+        type: folder
+        buildPhase: resources
+      - path: Shared
+      - path: Generated/maczip_ffi.swift
+    dependencies:
+      - target: MacZipFinder
+      - target: MacZipQuickLook
+    settings:
+      base:
+        PRODUCT_NAME: $(APP_NAME)
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
+        INFOPLIST_FILE: MacZip/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        OTHER_LDFLAGS: -lmaczip_ffi
+
+  # 访达右键菜单：必须在沙盒里，不链接引擎，只把请求转给主程序
+  MacZipFinder:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: MacZipFinder
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+          - ToolbarIcon.pdf
+      - path: MacZipFinder/ToolbarIcon.pdf
+        buildPhase: resources
+      - path: Shared/ArchiveNames.swift
+      - path: Shared/Handoff.swift
+      - path: Shared/Log.swift
+    settings:
+      base:
+        PRODUCT_NAME: MacZipFinder
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).FinderSync
+        INFOPLIST_FILE: MacZipFinder/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MacZipFinder/MacZipFinder.entitlements
+
+  # 空格预览：在沙盒里只读地打开压缩包，列出目录
+  MacZipQuickLook:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: MacZipQuickLook
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: Shared/ArchiveNames.swift
+      - path: Shared/Log.swift
+      - path: Shared/Common.swift
+      - path: Shared/Tree.swift
+      - path: Generated/maczip_ffi.swift
+    settings:
+      base:
+        PRODUCT_NAME: MacZipQuickLook
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).QuickLook
+        INFOPLIST_FILE: MacZipQuickLook/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MacZipQuickLook/MacZipQuickLook.entitlements
+        OTHER_LDFLAGS: -lmaczip_ffi
+
+schemes:
+  MacZip:
+    build:
+      targets:
+        MacZip: all
+    run:
+      config: Debug
+    archive:
+      config: Release

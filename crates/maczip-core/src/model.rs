@@ -239,6 +239,38 @@ pub trait Backend: Send {
     fn entries(&self) -> &[Entry];
     /// 按下标（升序）把条目内容送进 sink。目录也会走 begin / end。
     fn extract(&mut self, indices: &[usize], sink: &mut dyn EntrySink, ctl: &Control) -> Result<()>;
+    /// 能不能删除包里的条目（RAR 只能解压；分卷的压缩包也不行）。
+    fn can_delete(&self) -> bool {
+        false
+    }
+    /// 删除条目并更新压缩包文件。目录要连同里面的条目一起给。
+    /// 成功后这个对象里的目录已经过期，调用方要重新打开压缩包。
+    fn delete(&mut self, _indices: &[usize], _ctl: &Control) -> Result<()> {
+        Err(Error::Unsupported("这种格式不支持删除里面的文件".into()))
+    }
+}
+
+/// 被隐藏的 macOS 元数据条目属于哪个真实条目：`__MACOSX/a/._b` 和 `a/._b` 属于 `a/b`，`__MACOSX/a` 属于 `a`。
+pub fn mac_metadata_owner(path: &str) -> Option<String> {
+    let inner = path.strip_prefix("__MACOSX/").unwrap_or(path);
+    if inner == "__MACOSX" || inner.is_empty() {
+        return None;
+    }
+    let (dir, base) = match inner.rfind('/') {
+        Some(i) => (&inner[..=i], &inner[i + 1..]),
+        None => ("", inner),
+    };
+    match base.strip_prefix("._") {
+        Some(real) if !real.is_empty() => Some(format!("{dir}{real}")),
+        _ if inner != path => Some(inner.to_string()),
+        _ => None,
+    }
+}
+
+/// 删除条目时，哪些隐藏的元数据条目要跟着一起删：正主被删了，或者正主在被删的目录里。
+pub(crate) fn metadata_follows(hidden_path: &str, removed: &[&Entry]) -> bool {
+    let Some(owner) = mac_metadata_owner(hidden_path) else { return false };
+    removed.iter().any(|e| e.path == owner || (e.is_dir && owner.starts_with(&format!("{}/", e.path))))
 }
 
 /// 把 reader 里的数据全部送进 sink，同时算 CRC32、报进度、检查取消。

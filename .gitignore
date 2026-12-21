@@ -1,7 +1,8 @@
 target/
 .DS_Store
-dist/
+dist.noindex/
 apple/Generated/
 apple/*.xcodeproj
-apple/build/
+apple/build.noindex/
 .agy-staff/
+design/doc-icons/

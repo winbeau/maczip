@@ -1,0 +1,6 @@
+// 应用的名字、标识和版本只在这里定义一次。改名时改这个文件，再重新运行 scripts/build-app.sh。
+APP_NAME = MacZip
+APP_BUNDLE_ID = app.maczip.MacZip
+APP_URL_SCHEME = maczip
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1

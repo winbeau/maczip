@@ -1,6 +1,6 @@
 //! 对外的统一入口：识别格式并打开、收集要压缩的文件、创建压缩包。
 use crate::error::{Error, Result};
-use crate::extract::{self, ExtractOptions, ExtractReport};
+use crate::extract::{self, Conflict, ExtractOptions, ExtractReport};
 use crate::model::*;
 use crate::source::{Source, VolumeWriter};
 use crate::stream::{self, Codec};
@@ -296,4 +296,76 @@ pub fn read_entry(backend: &mut dyn Backend, index: usize, limit: usize, ctl: &C
     let mut sink = extract::MemorySink { data: Vec::new(), limit };
     backend.extract(&[index], &mut sink, ctl)?;
     Ok(sink.data)
+}
+
+/// 同目录下的一个临时路径，用完（或出错）自动删掉。
+pub(crate) struct TempPath(pub PathBuf);
+
+impl TempPath {
+    pub(crate) fn beside(path: &Path) -> TempPath {
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut tag = [0u8; 4];
+        let _ = crate::crypto::random_bytes(&mut tag);
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        TempPath(dir.join(format!(".maczip-{:08x}-{file}", u32::from_le_bytes(tag))))
+    }
+}
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        } else {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+/// 用写好的临时文件替换原来的压缩包（同一目录内改名，是原子操作），保留原文件的权限。
+pub(crate) fn replace_file(temp: TempPath, dest: &Path) -> Result<()> {
+    if let Ok(meta) = std::fs::metadata(dest) {
+        let _ = std::fs::set_permissions(&temp.0, meta.permissions());
+    }
+    std::fs::rename(&temp.0, dest)?;
+    Ok(())
+}
+
+/// 用「解出要保留的条目，再重新打包」的办法删除条目。固实压缩的格式（7z）只能这样做：
+/// 一个压缩块里的文件是连在一起压的，没法单独拿掉其中一个。
+pub(crate) fn rebuild_without(
+    backend: &mut dyn Backend,
+    path: &Path,
+    remove: &[usize],
+    opts: &CreateOptions,
+    ctl: &Control,
+) -> Result<()> {
+    let remove: std::collections::HashSet<usize> = remove.iter().copied().collect();
+    let kept: Vec<usize> = (0..backend.entries().len()).filter(|i| !remove.contains(i)).collect();
+    // 重建要经过磁盘。只差大小写的两个名字在这里的文件系统上会互相覆盖，遇到就不做，免得丢文件
+    let mut seen = std::collections::HashSet::new();
+    for &i in &kept {
+        if !seen.insert(backend.entries()[i].path.to_lowercase()) {
+            return Err(Error::Unsupported("包里有只差大小写的同名文件，不能在这里重建这个压缩包".into()));
+        }
+    }
+    let staging = TempPath::beside(path);
+    std::fs::create_dir_all(&staging.0)?;
+    let extract = ExtractOptions {
+        dest: staging.0.clone(),
+        smart_folder: false,
+        archive_name: String::new(),
+        conflict: Conflict::Overwrite,
+        strip_prefix: String::new(),
+        archive_path: None,
+    };
+    let report = crate::extract::extract_to_dir(backend, Some(&kept), &extract, ctl)?;
+    if !report.skipped.is_empty() {
+        return Err(Error::Unsupported("有条目没法原样取出，为了不丢内容，没有修改压缩包".into()));
+    }
+    let mut tops: Vec<PathBuf> = std::fs::read_dir(&staging.0)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    tops.sort();
+    let items = collect_inputs(&tops, false, ctl)?;
+    let fresh = TempPath::beside(path);
+    create(&fresh.0, &items, opts, ctl)?;
+    replace_file(fresh, path)
 }

@@ -2,6 +2,7 @@
 //!
 //! 为什么自己写而不用现成的 zip 库：要拿到没解码的原始文件名（乱码修复靠它），
 //! 要支持两种分卷（`.zip.001` 和 `.z01`），还要能处理前面被拼了别的数据的包。
+mod edit;
 pub mod writer;
 
 use crate::crypto::{self, WinZipAesReader, ZipCrypto, ZipCryptoReader};
@@ -81,6 +82,10 @@ pub struct ZipBackend {
     entries: Vec<Entry>,
     records: Vec<Record>,
     password: Option<String>,
+    /// 每个可见条目在中央目录里的序号（隐藏了元数据条目，所以和下标不一定相同）
+    ordinals: Vec<usize>,
+    /// 被隐藏的元数据条目：中央目录序号和路径
+    hidden: Vec<(usize, String)>,
 }
 
 /// 文件开头是不是 zip（含分卷 zip 的首卷标记和空 zip）。
@@ -297,6 +302,9 @@ impl ZipBackend {
         // 隐藏 macOS 的元数据条目
         let names: std::collections::HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
         let keep: Vec<bool> = entries.iter().map(|e| !is_mac_metadata(&e.path, &|p| names.contains(p))).collect();
+        let ordinals: Vec<usize> = keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect();
+        let hidden: Vec<(usize, String)> =
+            keep.iter().enumerate().filter(|(_, k)| !**k).map(|(i, _)| (i, entries[i].path.clone())).collect();
         let mut it = keep.iter();
         entries.retain(|_| *it.next().unwrap());
         let mut it = keep.iter();
@@ -315,7 +323,7 @@ impl ZipBackend {
             volumes: source.parts.len(),
             comment,
         };
-        Ok(ZipBackend { source, info, entries, records, password: opts.password.clone() })
+        Ok(ZipBackend { source, info, entries, records, password: opts.password.clone(), ordinals, hidden })
     }
 
     /// 打开一个条目的解压后数据流。
@@ -473,6 +481,19 @@ fn find_eocd(tail: &[u8]) -> Option<usize> {
 impl Backend for ZipBackend {
     fn info(&self) -> &ArchiveInfo {
         &self.info
+    }
+    fn can_delete(&self) -> bool {
+        self.source.parts.len() == 1
+    }
+    fn delete(&mut self, indices: &[usize], ctl: &Control) -> Result<()> {
+        if !self.can_delete() {
+            return Err(Error::Unsupported("分卷的 zip 不能直接修改".into()));
+        }
+        let removed: Vec<&Entry> = indices.iter().filter_map(|&i| self.entries.get(i)).collect();
+        let mut remove: std::collections::HashSet<usize> =
+            indices.iter().filter_map(|&i| self.ordinals.get(i).copied()).collect();
+        remove.extend(self.hidden.iter().filter(|(_, path)| metadata_follows(path, &removed)).map(|(ord, _)| *ord));
+        edit::remove_records(&self.source.parts[0].0, &remove, ctl)
     }
     fn entries(&self) -> &[Entry] {
         &self.entries

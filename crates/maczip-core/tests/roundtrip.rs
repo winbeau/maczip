@@ -525,3 +525,168 @@ fn rar_fixtures() {
         assert!(matches!(with(Some("nope")), Err(Error::WrongPassword)), "{name}");
     }
 }
+
+/// 删除条目后重新打开，内容应当等于「原来的目录去掉同样的东西」。
+fn check_delete(tmp: &TempDir, tree: &std::path::Path, arc: &std::path::Path, password: Option<&str>, tag: &str) {
+    let ctl = Control::new();
+    let opts = OpenOptions { password: password.map(|s| s.to_string()), ..Default::default() };
+    let mut b = open(arc, &opts, &ctl).unwrap();
+    assert!(b.can_delete(), "{tag}");
+    let before = b.entries().len();
+    let gone = ["样本 sample/a/b".to_string(), "样本 sample/读我.txt".to_string()];
+    let picked = select_indices(b.entries(), &gone);
+    assert!(picked.len() >= 6, "{tag}: {picked:?}");
+    b.delete(&picked, &ctl).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    drop(b);
+    // 没有留下临时文件
+    let stray: Vec<String> = std::fs::read_dir(arc.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".maczip-"))
+        .collect();
+    assert!(stray.is_empty(), "{tag}: {stray:?}");
+
+    let b = open(arc, &opts, &ctl).unwrap();
+    assert_eq!(b.entries().len(), before - picked.len(), "{tag}");
+    assert!(b.entries().iter().all(|e| !e.path.starts_with("样本 sample/a/b") && e.path != "样本 sample/读我.txt"), "{tag}");
+    drop(b);
+
+    let expect_root = tmp.path().join(format!("expect-{tag}"));
+    std::fs::create_dir_all(&expect_root).unwrap();
+    run(Command::new("cp").arg("-R").arg(tree).arg(&expect_root));
+    let expect = expect_root.join("样本 sample");
+    std::fs::remove_dir_all(expect.join("a/b")).unwrap();
+    std::fs::remove_file(expect.join("读我.txt")).unwrap();
+    let report = unpack(arc, &tmp.path().join(format!("after-{tag}")), password);
+    assert_eq!(snapshot(&report.outputs[0]), snapshot(&expect), "{tag}：删除后的内容不对");
+}
+
+#[test]
+fn delete_entries_in_place() {
+    let tmp = TempDir::new("delete");
+    let tree = make_tree(tmp.path());
+    let seven = seven_zip();
+    for (name, format, password, names) in [
+        ("d1.zip", Format::Zip, None, false),
+        ("d2.zip", Format::Zip, Some("pw"), false),
+        ("d3.7z", Format::SevenZ, None, false),
+        ("d4.7z", Format::SevenZ, Some("pw"), true),
+        ("d5.7z", Format::SevenZ, Some("pw"), false),
+        ("d6.tar", Format::Tar, None, false),
+        ("d7.tar.gz", Format::TarGz, None, false),
+        ("d8.tar.xz", Format::TarXz, None, false),
+        ("d9.tar.zst", Format::TarZst, None, false),
+        ("d10.tar.bz2", Format::TarBz2, None, false),
+    ] {
+        let arc = tmp.path().join(name);
+        let mut opts = CreateOptions::new(format);
+        opts.password = password.map(|s: &str| s.to_string());
+        opts.encrypt_names = names;
+        pack(&tree, &arc, &opts);
+        check_delete(&tmp, &tree, &arc, password, name);
+        // 改过的压缩包，别的工具也认
+        match format {
+            Format::Zip if password.is_none() => {
+                run(Command::new("unzip").arg("-tq").arg(&arc));
+            }
+            Format::Tar | Format::TarGz | Format::TarXz | Format::TarZst | Format::TarBz2 => {
+                run(Command::new("bsdtar").arg("-tf").arg(&arc));
+            }
+            _ => {}
+        }
+        if let Some(z) = &seven {
+            let mut cmd = Command::new(z);
+            cmd.arg("t").arg(format!("-p{}", password.unwrap_or("x"))).arg(&arc);
+            assert!(run(&mut cmd).contains("Everything is Ok"), "7-Zip 校验 {name} 失败");
+        }
+        if names {
+            // 文件名加密的 7z，重建后文件名仍然是加密的
+            let ctl = Control::new();
+            assert!(matches!(open(&arc, &OpenOptions::default(), &ctl), Err(Error::PasswordRequired)));
+        }
+    }
+
+    // 系统工具做的包：访达的 zip 带 __MACOSX 元数据，GNU 格式的 tar 用长名扩展头
+    let dz = tmp.path().join("ditto.zip");
+    run(Command::new("xattr").arg("-w").arg("com.example.note").arg("hello").arg(tree.join("读我.txt")));
+    run(Command::new("ditto").arg("-c").arg("-k").arg("--sequesterRsrc").arg("--keepParent").arg(&tree).arg(&dz));
+    check_delete(&tmp, &tree, &dz, None, "ditto.zip");
+    let listing = run(Command::new("unzip").arg("-Z1").arg(&dz));
+    assert!(!listing.contains("读我.txt"), "正主删掉后，它的元数据条目也应当一起删掉：{listing}");
+    run(Command::new("unzip").arg("-tq").arg(&dz));
+
+    let gnu = tmp.path().join("gnu.tar.gz");
+    let mut cmd = Command::new("bsdtar");
+    cmd.current_dir(tmp.path()).arg("--format").arg("gnutar").arg("-czf").arg(&gnu).arg("样本 sample");
+    run(&mut cmd);
+    check_delete(&tmp, &tree, &gnu, None, "gnu.tar.gz");
+    run(Command::new("bsdtar").arg("-tf").arg(&gnu));
+
+    // 分卷和 RAR 不能改
+    let vol = tmp.path().join("v.zip");
+    let mut opts = CreateOptions::new(Format::Zip);
+    opts.volume_size = Some(200 << 10);
+    let parts = pack(&tree, &vol, &opts);
+    if parts.len() > 1 {
+        let ctl = Control::new();
+        let mut b = open(&parts[0], &OpenOptions::default(), &ctl).unwrap();
+        assert!(!b.can_delete());
+        assert!(b.delete(&[0], &ctl).is_err());
+    }
+}
+
+#[test]
+fn reads_linux_style_tarballs() {
+    // Linux 上常见的 tar：GNU 格式、root 属主、长路径、符号链接和硬链接
+    let tmp = TempDir::new("linux");
+    let root = tmp.path().join("pkg-1.0");
+    let deep = root.join("usr/share/doc").join("a-rather-long-directory-name-".repeat(4)).join("子目录");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(deep.join(format!("{}.txt", "long-file-name-".repeat(6))), b"doc").unwrap();
+    std::fs::write(root.join("bin/tool"), b"#!/bin/sh\necho hi\n").unwrap();
+    run(Command::new("chmod").arg("755").arg(root.join("bin/tool")));
+    std::os::unix::fs::symlink("tool", root.join("bin/tool-link")).unwrap();
+    std::fs::hard_link(root.join("bin/tool"), root.join("bin/tool-hard")).unwrap();
+    // 硬链接的两个名字，tar 里先出现的那个带数据，后一个解成指向它的相对符号链接
+    let mut want = snapshot(&root);
+    for item in want.iter_mut() {
+        if item.0 == "bin/tool" {
+            item.1 = "link:tool-hard".into();
+        }
+    }
+    for (name, flag) in [("p.tar.gz", "-z"), ("p.tgz", "-z"), ("p.tar.xz", "-J"), ("p.tar.bz2", "-j"), ("p.tar.zst", "--zstd"), ("p.tar", "")] {
+        for format in ["gnutar", "pax", "ustar"] {
+            let arc = tmp.path().join(format!("{format}-{name}"));
+            let mut cmd = Command::new("bsdtar");
+            cmd.current_dir(tmp.path()).arg("--format").arg(format).arg("--uname").arg("root").arg("--gname").arg("root");
+            cmd.arg("--uid").arg("0").arg("--gid").arg("0").arg("-c");
+            if !flag.is_empty() {
+                cmd.arg(flag);
+            }
+            cmd.arg("-f").arg(&arc).arg("pkg-1.0");
+            run(&mut cmd);
+            let ctl = Control::new();
+            let b = open(&arc, &OpenOptions::default(), &ctl).unwrap_or_else(|e| panic!("{format}-{name}: {e}"));
+            let paths: Vec<&str> = b.entries().iter().map(|e| e.path.as_str()).collect();
+            assert!(paths.contains(&"pkg-1.0/bin/tool"), "{format}-{name}: {paths:?}");
+            assert!(paths.iter().any(|p| p.ends_with(".txt") && p.len() > 200), "{format}-{name}: 长路径没读对 {paths:?}");
+            let tool = b.entries().iter().find(|e| e.path == "pkg-1.0/bin/tool" || e.path == "pkg-1.0/bin/tool-hard").unwrap();
+            assert_eq!(tool.mode.unwrap() & 0o777, 0o755, "{format}-{name}");
+            drop(b);
+            let report = unpack(&arc, &tmp.path().join(format!("o-{format}-{name}")), None);
+            let mut got = snapshot(&report.outputs[0]);
+            // 哪个名字先进 tar 取决于目录遍历顺序，两种都算对
+            if got.iter().any(|i| i.0 == "bin/tool-hard" && i.1 == "link:tool") {
+                for item in got.iter_mut() {
+                    if item.0 == "bin/tool-hard" {
+                        item.1 = want.iter().find(|w| w.0 == "bin/tool-hard").unwrap().1.clone();
+                    } else if item.0 == "bin/tool" {
+                        item.1 = "link:tool-hard".into();
+                    }
+                }
+            }
+            assert_eq!(got, want, "{format}-{name} 解出来的内容不对");
+        }
+    }
+}

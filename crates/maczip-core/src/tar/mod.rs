@@ -77,6 +77,8 @@ struct Scanned {
     entry: Entry,
     /// 数据在（解压后的）tar 流里的偏移
     data_offset: u64,
+    /// 这个条目在流里占的范围：从它的第一个头块（含前面的长名、pax 扩展头）到数据区结束
+    span: (u64, u64),
     raw_name: Vec<u8>,
     raw_link: Vec<u8>,
     /// 名字来自 pax（一定是 UTF-8），不用猜编码
@@ -121,6 +123,8 @@ fn scan(r: &mut dyn Read, ctl: &Control) -> Result<Vec<Scanned>> {
     let mut long_link: Option<Vec<u8>> = None;
     let mut pax: Vec<(String, Vec<u8>)> = Vec::new();
     let mut pax_global: Vec<(String, Vec<u8>)> = Vec::new();
+    // 当前条目的扩展头从哪里开始；没有扩展头时就是它自己的头块
+    let mut member_start: Option<u64> = None;
     loop {
         ctl.check()?;
         let got = read_full(r, &mut block).map_err(from_io)?;
@@ -149,6 +153,9 @@ fn scan(r: &mut dyn Read, ctl: &Control) -> Result<Vec<Scanned>> {
         let typeflag = block[156];
         match typeflag {
             b'L' | b'K' | b'x' | b'g' => {
+                if typeflag != b'g' && member_start.is_none() {
+                    member_start = Some(pos - BLOCK as u64);
+                }
                 if size > 16 << 20 {
                     return Err(Error::corrupt("tar 扩展头过大"));
                 }
@@ -194,6 +201,7 @@ fn scan(r: &mut dyn Read, ctl: &Control) -> Result<Vec<Scanned>> {
             .and_then(|v| String::from_utf8_lossy(&v).split('.').next().and_then(|s| s.parse::<i64>().ok()))
             .unwrap_or(parse_number(&block[136..148]) as i64);
         let mode = parse_number(&block[100..108]) as u32 & 0o7777;
+        let start = member_start.take().unwrap_or(pos - BLOCK as u64);
         pax.clear();
         long_name = None;
         long_link = None;
@@ -228,6 +236,7 @@ fn scan(r: &mut dyn Read, ctl: &Control) -> Result<Vec<Scanned>> {
                     method: String::new(),
                 },
                 data_offset: pos,
+                span: (start, pos),
                 raw_name,
                 raw_link,
                 utf8,
@@ -239,6 +248,11 @@ fn scan(r: &mut dyn Read, ctl: &Control) -> Result<Vec<Scanned>> {
         if skip_len > 0 {
             skip(r, skip_len, ctl)?;
             pos += skip_len;
+        }
+        if keep {
+            if let Some(last) = out.last_mut() {
+                last.span.1 = pos;
+            }
         }
     }
     Ok(out)
@@ -261,6 +275,10 @@ pub struct TarBackend {
     info: ArchiveInfo,
     entries: Vec<Entry>,
     offsets: Vec<u64>,
+    /// 每个可见条目在 tar 流里占的范围
+    spans: Vec<(u64, u64)>,
+    /// 被隐藏的元数据条目：路径和范围
+    hidden: Vec<(String, (u64, u64))>,
 }
 
 impl TarBackend {
@@ -275,6 +293,7 @@ impl TarBackend {
         };
         let mut entries = Vec::with_capacity(scanned.len());
         let mut offsets = Vec::with_capacity(scanned.len());
+        let mut spans = Vec::with_capacity(scanned.len());
         for s in scanned {
             let decode = |raw: &[u8]| if s.utf8 { String::from_utf8_lossy(raw).into_owned() } else { encoding::decode_with(label, raw) };
             let mut e = s.entry;
@@ -290,14 +309,21 @@ impl TarBackend {
                 });
             }
             offsets.push(s.data_offset);
+            spans.push(s.span);
             entries.push(e);
         }
         let names: std::collections::HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
+        let hidden: Vec<(String, (u64, u64))> = entries
+            .iter()
+            .filter(|e| !e.path.is_empty() && is_mac_metadata(&e.path, &|p| names.contains(p)))
+            .map(|e| (e.path.clone(), spans[e.index]))
+            .collect();
         entries.retain(|e| !e.path.is_empty() && !is_mac_metadata(&e.path, &|p| names.contains(p)));
         // retain 可能删掉了空名条目，重排下标并同步偏移表
         if entries.len() != offsets.len() {
             let keep: Vec<usize> = entries.iter().map(|e| e.index).collect();
             offsets = keep.iter().map(|&i| offsets[i]).collect();
+            spans = keep.iter().map(|&i| spans[i]).collect();
         }
         for (i, e) in entries.iter_mut().enumerate() {
             e.index = i;
@@ -318,13 +344,67 @@ impl TarBackend {
             volumes: source.parts.len(),
             comment: String::new(),
         };
-        Ok(TarBackend { source, codec, info, entries, offsets })
+        Ok(TarBackend { source, codec, info, entries, offsets, spans, hidden })
     }
 }
 
 impl Backend for TarBackend {
     fn info(&self) -> &ArchiveInfo {
         &self.info
+    }
+    fn can_delete(&self) -> bool {
+        self.source.parts.len() == 1
+    }
+    /// 把 tar 流过一遍，跳过被删条目占的那几段，其余原样写出（压缩的 tar 会重新压一遍）。
+    /// 留下的条目连同属主、权限、硬链接这些信息都不变。
+    fn delete(&mut self, indices: &[usize], ctl: &Control) -> Result<()> {
+        if !self.can_delete() {
+            return Err(Error::Unsupported("分卷的 tar 不能直接修改".into()));
+        }
+        let removed: Vec<&Entry> = indices.iter().filter_map(|&i| self.entries.get(i)).collect();
+        let mut cuts: Vec<(u64, u64)> = indices.iter().filter_map(|&i| self.spans.get(i).copied()).collect();
+        cuts.extend(self.hidden.iter().filter(|(path, _)| metadata_follows(path, &removed)).map(|(_, span)| *span));
+        cuts.sort();
+        let path = self.source.parts[0].0.clone();
+        let temp = crate::archive::TempPath::beside(&path);
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&temp.0)?);
+        let mut enc = stream::encoder(self.codec, out, 5, threads)?;
+        let mut reader = stream::decoder(self.codec, self.source.reader())?;
+        // 进度按读了多少压缩包来算：解压后的总长度事先不知道
+        ctl.set_total(self.entries.iter().map(|e| e.size).sum::<u64>().max(1));
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut pos = 0u64;
+        let mut next = 0usize;
+        loop {
+            ctl.check()?;
+            while next < cuts.len() && cuts[next].1 <= pos {
+                next += 1;
+            }
+            // 这一段到下一个要删的范围为止；正处在要删的范围里就丢弃
+            let (limit, dropping) = match cuts.get(next) {
+                Some(&(start, end)) if start <= pos => (end - pos, true),
+                Some(&(start, _)) => (start - pos, false),
+                None => (u64::MAX, false),
+            };
+            let want = limit.min(buf.len() as u64) as usize;
+            let got = reader.read(&mut buf[..want]).map_err(from_io)?;
+            if got == 0 {
+                break;
+            }
+            if !dropping {
+                std::io::Write::write_all(&mut enc, &buf[..got])?;
+            }
+            pos += got as u64;
+            ctl.advance(got as u64);
+        }
+        drop(reader);
+        let mut out = enc.finish()?;
+        std::io::Write::flush(&mut out)?;
+        let file = out.into_inner().map_err(|e| Error::Io(e.into_error()))?;
+        file.sync_all()?;
+        drop(file);
+        crate::archive::replace_file(temp, &path)
     }
     fn entries(&self) -> &[Entry] {
         &self.entries

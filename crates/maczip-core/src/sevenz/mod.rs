@@ -552,6 +552,8 @@ pub struct SevenZBackend {
     location: Vec<Option<(usize, usize)>>,
     password: Option<String>,
     keys: HashMap<(Vec<u8>, u8), [u8; 32]>,
+    /// 文件名（头部）是否加密；重建压缩包时照原样处理
+    header_encrypted: bool,
 }
 
 /// 丢弃 n 字节（不计入进度）。
@@ -769,13 +771,32 @@ impl SevenZBackend {
             volumes: source.parts.len(),
             comment: String::new(),
         };
-        Ok(SevenZBackend { source, info, entries, streams, location, password, keys })
+        Ok(SevenZBackend { source, info, entries, streams, location, password, keys, header_encrypted })
     }
 }
 
 impl Backend for SevenZBackend {
     fn info(&self) -> &ArchiveInfo {
         &self.info
+    }
+    fn can_delete(&self) -> bool {
+        self.source.parts.len() == 1
+    }
+    /// 7z 默认是固实压缩，删除条目要把留下的内容解出来重新打包。
+    fn delete(&mut self, indices: &[usize], ctl: &Control) -> Result<()> {
+        if !self.can_delete() {
+            return Err(Error::Unsupported("分卷的 7z 不能直接修改".into()));
+        }
+        if self.info.encrypted && self.password.is_none() {
+            return Err(Error::PasswordRequired);
+        }
+        let mut opts = CreateOptions::new(Format::SevenZ);
+        if self.info.encrypted {
+            opts.password = self.password.clone();
+            opts.encrypt_names = self.header_encrypted;
+        }
+        let path = self.source.parts[0].0.clone();
+        crate::archive::rebuild_without(self, &path, indices, &opts, ctl)
     }
     fn entries(&self) -> &[Entry] {
         &self.entries

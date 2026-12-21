@@ -70,6 +70,21 @@ enum Command {
         #[arg(long)]
         encoding: Option<String>,
     },
+    /// 从压缩包里删除文件或文件夹，并更新压缩包
+    #[command(visible_alias = "d")]
+    Delete {
+        /// 压缩包路径
+        archive: PathBuf,
+        /// 要删除的包内路径（文件夹会连同里面的内容一起删）
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// 压缩包密码
+        #[arg(short = 'p', long)]
+        password: Option<String>,
+        /// 手动指定包内文件名的编码，如 GB18030
+        #[arg(long)]
+        encoding: Option<String>,
+    },
     /// 创建压缩包
     #[command(visible_alias = "a")]
     Create {
@@ -128,6 +143,7 @@ fn run(cli: Cli) -> Result<()> {
             no_folder,
         } => cmd_extract(&archive, &paths, output, password, encoding, overwrite, skip, no_folder),
         Command::Test { archive, password, encoding } => cmd_test(&archive, password, encoding),
+        Command::Delete { archive, paths, password, encoding } => cmd_delete(&archive, &paths, password, encoding),
         Command::Create {
             dest,
             inputs,
@@ -258,6 +274,19 @@ fn cmd_test(archive: &Path, password: Option<String>, encoding: Option<String>) 
     let files = test_archive(&mut *backend, None, &progress.ctl)?;
     progress.clear();
     println!("校验通过：{files} 个文件");
+    Ok(())
+}
+
+fn cmd_delete(archive: &Path, paths: &[String], password: Option<String>, encoding: Option<String>) -> Result<()> {
+    let progress = ProgressLine::new();
+    let mut backend = open(archive, &open_options(password, encoding), &progress.ctl)?;
+    let picked = select_indices(backend.entries(), paths);
+    if picked.is_empty() {
+        return Err(maczip_core::Error::Other("压缩包里没有找到要删除的路径".into()));
+    }
+    backend.delete(&picked, &progress.ctl)?;
+    progress.clear();
+    println!("已删除 {} 项", picked.len());
     Ok(())
 }
 
