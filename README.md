@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust">
   </p>
 
-  <p><a href="https://winbeau.github.io/maczip/">演示页</a> · <a href="#安装">安装</a> · <a href="#功能">功能</a> · <a href="#从源码构建">构建</a></p>
+  <p><a href="https://winbeau.github.io/maczip/">演示页</a> · <a href="https://github.com/winbeau/maczip/releases/latest">下载</a> · <a href="#安装">安装</a> · <a href="#功能">功能</a> · <a href="#从源码构建">构建</a></p>
 
   <img src="docs/assets/browser.png" width="760" alt="不解压直接浏览压缩包">
 </div>
@@ -43,7 +43,19 @@
 
 ## 安装
 
-目前没有打包好的安装包，需要[从源码构建](#从源码构建)。构建脚本会把应用装到“应用程序”文件夹并登记到系统。
+1. 到 [Releases](https://github.com/winbeau/maczip/releases/latest) 下载 `MacZip-x.y.z.dmg`。
+2. 双击打开，把 MacZip 拖进“应用程序”文件夹。
+3. 第一次打开如果被系统拦住，到 系统设置 → 隐私与安全性 里点“仍要打开”。也可以在终端里运行一次：
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/MacZip.app
+   ```
+
+<div align="center">
+  <img src="docs/assets/dmg.jpg" width="460" alt="安装包窗口：把 MacZip 拖到应用程序文件夹">
+</div>
+
+需要 macOS 26 或更新的系统、Apple 芯片的 Mac。被系统拦住是因为安装包没有开发者证书签名，也没有公证，见[已知限制](#已知限制)。也可以[从源码构建](#从源码构建)。
 
 装好以后：
 
@@ -88,6 +100,12 @@ scripts/build-app.sh --install
 
 `build-app.sh` 依次做这几件事：编译 Rust 引擎并生成 Swift 接口，用 `apple/project.yml` 生成 Xcode 工程，编译应用和两个扩展，生成压缩包图标，最后签名。不带 `--install` 时产物在 `dist.noindex/MacZip.app`。
 
+做安装包（生成 `dist.noindex/MacZip-版本号.dmg`）：
+
+```bash
+scripts/make-dmg.sh
+```
+
 只跑引擎的测试：
 
 ```bash
@@ -116,7 +134,8 @@ zip、7z、tar 这些容器格式的解析和写入是这个项目自己实现�
 
 ## 已知限制
 
-- **没有开发者证书签名，也没有公证**。现在的构建是本机临时签名，只适合在自己编译的电脑上用。
+- **没有开发者证书签名，也没有公证**。下载的安装包第一次打开会被系统拦住，需要手动放行（见[安装](#安装)）。
+- **只支持 Apple 芯片的 Mac**，没有 Intel 版本。
 - **换图标后要重新打开一次访达**。访达会记住每种文件的旧图标，MacZip 换完图标会问你要不要现在刷新；之后也可以在设置里点“刷新访达里的图标”。
 - **自定义图标靠改写应用包实现**：把图标写进应用包再重新做本机签名。换成开发者证书签名后这个办法不能用，应用会拒绝并说明原因。
 - **rar 只能解压**。RAR 的压缩算法不开放。

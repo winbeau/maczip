@@ -151,10 +151,10 @@
       <h1>打开压缩包，<br>像打开文件夹一样</h1>
       <p>macOS 原生的压缩与解压工具。不用先解压就能浏览、预览、取出和删除里面的文件。</p>
       <div class="actions">
-        <a class="btn primary" href="#build">从源码安装</a>
+        <a class="btn primary" href="https://github.com/winbeau/maczip/releases/latest">下载安装包</a>
         <a class="btn" href="https://github.com/winbeau/maczip">查看源码</a>
       </div>
-      <small>需要 macOS 26 或更新的系统 · Swift 写界面 · Rust 写引擎</small>
+      <small>DMG 安装包 · 需要 macOS 26 或更新的系统、Apple 芯片的 Mac</small>
     </div>
 
     <section id="try">
@@ -235,16 +235,23 @@
 
     <section id="build">
       <h2>安装</h2>
-      <p class="lead">目前需要自己从源码构建。装好 Xcode 和 Rust 后运行：</p>
-      <div class="glass"><pre><code>brew install xcodegen
+      <p class="lead">下载 DMG 安装包，打开后把 MacZip 拖进“应用程序”文件夹。</p>
+      <div class="shots">
+        <figure><img src="assets/dmg.jpg" alt="安装包窗口：把 MacZip 拖到应用程序文件夹" loading="lazy"></figure>
+        <div>
+          <ol class="steps">
+            <li><b><a href="https://github.com/winbeau/maczip/releases/latest">下载安装包</a></b>，双击打开，把 MacZip 拖进“应用程序”。</li>
+            <li><b>第一次打开被系统拦住时</b>：系统设置 → 隐私与安全性 →“仍要打开”。</li>
+            <li><b>打开访达扩展</b>：系统设置 → 通用 → 登录项与扩展 → 访达扩展。</li>
+            <li><b>设为默认打开方式</b>：MacZip 设置（⌘,）→“全部用 MacZip 打开”。</li>
+          </ol>
+          <p class="hint">被拦住是因为安装包没有开发者证书签名，也没有公证。也可以自己从源码构建：</p>
+          <div class="glass"><pre><code>brew install xcodegen
 git clone https://github.com/winbeau/maczip.git
 cd maczip
 scripts/build-app.sh --install</code></pre></div>
-      <ol class="steps">
-        <li><b>打开访达扩展</b>：系统设置 → 通用 → 登录项与扩展 → 访达扩展。</li>
-        <li><b>设为默认打开方式</b>：MacZip 设置（⌘,）→“全部用 MacZip 打开”。</li>
-      </ol>
-      <p class="hint">现在的构建没有开发者证书签名，也没有公证，只适合在自己编译的电脑上用。</p>
+        </div>
+      </div>
     </section>
   </main>
 

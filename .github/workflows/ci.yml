@@ -45,9 +45,11 @@ jobs:
           "$APP/Contents/Helpers/mz" a sample.zip sample.txt
           "$APP/Contents/Helpers/mz" l sample.zip
           "$APP/Contents/MacOS/MacZip" --selftest list "$PWD/sample.zip"
-      - name: 打包
-        run: ditto -c -k --keepParent dist.noindex/MacZip.app MacZip.zip
+      - name: 做安装包
+        run: |
+          scripts/make-dmg.sh
+          hdiutil verify dist.noindex/MacZip-*.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: MacZip
-          path: MacZip.zip
+          name: MacZip-dmg
+          path: dist.noindex/MacZip-*.dmg

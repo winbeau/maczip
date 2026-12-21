@@ -1,6 +1,6 @@
 name: 发布
 
-# 推送 v 开头的标签时构建应用，并把 MacZip.zip 挂到对应的 Release 上。
+# 推送 v 开头的标签时构建应用，并把 DMG 安装包挂到对应的 Release 上。
 # 构建没有开发者证书签名，也没有公证，下载后首次打开需要在“隐私与安全性”里放行。
 on:
   push:
@@ -19,9 +19,22 @@ jobs:
         run: brew install xcodegen
       - name: 构建
         run: scripts/build-app.sh
-      - name: 打包
-        run: ditto -c -k --keepParent dist.noindex/MacZip.app MacZip.zip
+      - name: 做安装包
+        run: |
+          scripts/make-dmg.sh
+          hdiutil verify dist.noindex/MacZip-*.dmg
       - name: 发布
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" MacZip.zip --title "MacZip $GITHUB_REF_NAME" --generate-notes
+        run: |
+          cat > notes.md <<'NOTES'
+          ## 安装
+
+          1. 下载下面的 `.dmg`，双击打开，把 MacZip 拖进“应用程序”文件夹。
+          2. 这个版本没有开发者证书签名，也没有公证。第一次打开被系统拦住时，到 系统设置 → 隐私与安全性 里点“仍要打开”；或者在终端里运行：
+             `xattr -dr com.apple.quarantine /Applications/MacZip.app`
+          3. 在 MacZip 的设置（⌘,）里把它设成默认打开方式，并打开访达扩展。
+
+          需要 macOS 26 或更新的系统，Apple 芯片的 Mac。
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist.noindex/MacZip-*.dmg --title "MacZip $GITHUB_REF_NAME" --notes-file notes.md --generate-notes
