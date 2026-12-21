@@ -16,8 +16,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+      # 互通测试拿官方 7-Zip 当对照；机器自带的 7z 是旧版 p7zip，不能用
+      - name: 安装 7-Zip
+        run: brew install sevenzip
       - name: 测试
-        run: cargo test --workspace --locked
+        run: |
+          export MZ_7ZZ="$(command -v 7zz)"
+          "$MZ_7ZZ" | head -2
+          cargo test --workspace --locked
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
 

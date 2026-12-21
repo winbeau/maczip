@@ -89,7 +89,10 @@ pub fn snapshot(root: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// 找 7-Zip 的命令行程序做互通测试：环境变量 MZ_7ZZ，或 PATH 里的 7zz / 7z。找不到就跳过相关测试。
+/// 找 7-Zip 的命令行程序做互通测试：环境变量 MZ_7ZZ，或 PATH 里的 7zz。找不到就跳过相关测试。
+///
+/// 只认官方 7-Zip 的 `7zz`。PATH 里叫 `7z` 的常常是 2017 年就停更的 p7zip，
+/// 它不认 ARM64 过滤器，解 tar 也不还原权限和符号链接，不能当对照标准。
 pub fn seven_zip() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("MZ_7ZZ") {
         let p = PathBuf::from(p);
@@ -97,12 +100,10 @@ pub fn seven_zip() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    for name in ["7zz", "7z"] {
-        if let Ok(out) = std::process::Command::new("which").arg(name).output() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if out.status.success() && !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
+    if let Ok(out) = std::process::Command::new("which").arg("7zz").output() {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !s.is_empty() {
+            return Some(PathBuf::from(s));
         }
     }
     None
