@@ -60,6 +60,33 @@ impl Format {
     pub fn supports_password(self) -> bool {
         matches!(self, Format::Zip | Format::SevenZ)
     }
+    /// 按文件名的扩展名推断要创建的格式（`a.tar.gz`、`a.tgz`、`a.7z`…）。认不出返回 None。
+    pub fn from_file_name(name: &str) -> Option<Format> {
+        let lower = name.to_ascii_lowercase();
+        const TABLE: &[(&str, Format)] = &[
+            (".tar.gz", Format::TarGz),
+            (".tgz", Format::TarGz),
+            (".tar.bz2", Format::TarBz2),
+            (".tbz2", Format::TarBz2),
+            (".tar.xz", Format::TarXz),
+            (".txz", Format::TarXz),
+            (".tar.zst", Format::TarZst),
+            (".tzst", Format::TarZst),
+            (".zip", Format::Zip),
+            (".7z", Format::SevenZ),
+            (".rar", Format::Rar),
+            (".tar", Format::Tar),
+            (".gz", Format::Gz),
+            (".bz2", Format::Bz2),
+            (".xz", Format::Xz),
+            (".zst", Format::Zst),
+        ];
+        TABLE.iter().find(|(ext, _)| lower.ends_with(ext)).map(|(_, f)| *f)
+    }
+    /// 能不能创建这种格式（RAR 只能解压）。
+    pub fn can_create(self) -> bool {
+        self != Format::Rar
+    }
 }
 
 /// 压缩包里的一个条目。`path` 用 `/` 分隔，不以 `/` 开头或结尾。

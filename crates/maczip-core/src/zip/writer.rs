@@ -142,7 +142,7 @@ pub fn write_zip<W: Write + Seek>(out: &mut W, items: &[InputItem], opts: &Creat
         let item = &items[i];
         if item.kind == ItemKind::File && item.size > BUFFERED_LIMIT {
             ctl.set_current(&item.name);
-            written.push(write_streamed(out, &mut pos, item, opts.level, password, ctl)?);
+            written.push(write_streamed(out, &mut pos, item, opts.level, password, ctl, &pool)?);
             i += 1;
             continue;
         }
@@ -279,24 +279,30 @@ impl<T: Write> Write for Tail<T> {
     }
 }
 
-/// 压缩层：Deflate 或仅存储。
-enum Body<T: Write> {
-    Stored(T),
-    Deflate(flate2::write::DeflateEncoder<T>),
-}
-impl<T: Write> Write for Body<T> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Body::Stored(w) => w.write(buf),
-            Body::Deflate(w) => w.write(buf),
+/// 大文件切成这么大的片并行压缩。
+const PIECE: usize = 1 << 20;
+
+/// 把一片数据压成 deflate 片段。不是最后一片时以「同步刷新」收尾：输出停在字节边界上、不带结束标记，
+/// 所以各片可以各自独立地压，再按顺序直接拼成一条合法的 deflate 流（pigz 用的就是这个办法）。
+fn deflate_piece(data: &[u8], level: u32, last: bool) -> io::Result<Vec<u8>> {
+    let mut c = flate2::Compress::new(deflate_level(level), false);
+    let mut out: Vec<u8> = Vec::with_capacity(data.len() / 2 + 1024);
+    let flush = if last { flate2::FlushCompress::Finish } else { flate2::FlushCompress::Sync };
+    loop {
+        if out.capacity() - out.len() < 4096 {
+            out.reserve(64 * 1024);
+        }
+        let consumed = c.total_in() as usize;
+        let status = c.compress_vec(&data[consumed..], &mut out, flush).map_err(io::Error::other)?;
+        let all_in = c.total_in() as usize == data.len();
+        match status {
+            flate2::Status::StreamEnd => break,
+            // 刷新完成的标志：输入吃完了，而输出缓冲区还有剩余
+            _ if !last && all_in && out.len() < out.capacity() => break,
+            _ => {}
         }
     }
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Body::Stored(w) => w.flush(),
-            Body::Deflate(w) => w.flush(),
-        }
-    }
+    Ok(out)
 }
 
 /// 大文件：先写占位的文件头，边读边压边写，最后回头把大小和 CRC 补上。
@@ -307,6 +313,7 @@ fn write_streamed<W: Write + Seek>(
     level: u32,
     password: Option<&str>,
     ctl: &Control,
+    pool: &rayon::ThreadPool,
 ) -> Result<Written> {
     let mut w = base_record(item, *pos);
     let real_method: u16 = if level == 0 { 0 } else { 8 };
@@ -326,10 +333,9 @@ fn write_streamed<W: Write + Seek>(
     let mut hasher = crc32fast::Hasher::new();
     let mut total = 0u64;
     let mut input = File::open(&item.source)?;
-    let mut buf = vec![0u8; 512 * 1024];
     {
-        // 数据流向：文件 → Deflate →（AES）→ 输出
-        let tail = match password {
+        // 数据流向：文件 →（分片并行 Deflate）→（AES）→ 输出
+        let mut tail = match password {
             Some(pw) => {
                 let mut salt = [0u8; 16];
                 crypto::random_bytes(&mut salt)?;
@@ -340,26 +346,47 @@ fn write_streamed<W: Write + Seek>(
             }
             None => Tail::Plain(&mut counting),
         };
-        let mut body = if real_method == 8 {
-            Body::Deflate(flate2::write::DeflateEncoder::new(tail, deflate_level(level)))
-        } else {
-            Body::Stored(tail)
-        };
-        loop {
+        let batch = pool.current_num_threads().max(1) * 2;
+        let mut ended = false;
+        while !ended {
             ctl.check()?;
-            let n = input.read(&mut buf)?;
-            if n == 0 {
-                break;
+            // 读满一批分片；读到文件末尾时最后一片可能不满，也可能一片都没有
+            let mut pieces: Vec<Vec<u8>> = Vec::with_capacity(batch);
+            while pieces.len() < batch && !ended {
+                let mut piece = vec![0u8; PIECE];
+                let mut filled = 0;
+                while filled < PIECE {
+                    let n = input.read(&mut piece[filled..])?;
+                    if n == 0 {
+                        ended = true;
+                        break;
+                    }
+                    filled += n;
+                }
+                piece.truncate(filled);
+                if filled > 0 || (ended && pieces.is_empty() && real_method == 8) {
+                    pieces.push(piece);
+                }
             }
-            hasher.update(&buf[..n]);
-            body.write_all(&buf[..n])?;
-            total += n as u64;
-            ctl.advance(n as u64);
+            for piece in &pieces {
+                hasher.update(piece);
+                total += piece.len() as u64;
+            }
+            if real_method == 8 {
+                let last = pieces.len().saturating_sub(1);
+                let packed: Vec<io::Result<Vec<u8>>> = pool.install(|| {
+                    pieces.par_iter().enumerate().map(|(i, piece)| deflate_piece(piece, level, ended && i == last)).collect()
+                });
+                for p in packed {
+                    tail.write_all(&p?)?;
+                }
+            } else {
+                for piece in &pieces {
+                    tail.write_all(piece)?;
+                }
+            }
+            ctl.advance(pieces.iter().map(|p| p.len() as u64).sum());
         }
-        let tail = match body {
-            Body::Deflate(d) => d.finish()?,
-            Body::Stored(t) => t,
-        };
         if let Tail::Aes(a) = tail {
             a.finish()?;
         }

@@ -9,7 +9,7 @@ license = "MIT"
 
 [workspace.dependencies]
 # 压缩算法（只做编解码，容器格式由 maczip-core 自己实现）
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 bzip2 = "0.6"
 zstd = { version = "0.14", features = ["zstdmt"] }
 lzma-rust2 = "0.27"
@@ -39,3 +39,10 @@ thiserror = "2"
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# 测试里要压缩几十 MB 的数据，依赖库不优化的话太慢
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1

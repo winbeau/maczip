@@ -29,11 +29,9 @@ pub fn open(path: &Path, opts: &OpenOptions, ctl: &Control) -> Result<Box<dyn Ba
     if zip::sniff(&head) {
         return Ok(Box::new(zip::ZipBackend::open(source, opts)?));
     }
-    #[cfg(feature = "sevenz")]
     if crate::sevenz::sniff(&head) {
         return Ok(Box::new(crate::sevenz::SevenZBackend::open(source, opts)?));
     }
-    #[cfg(feature = "rar")]
     if crate::rar::sniff(&head) {
         return Ok(Box::new(crate::rar::RarBackend::open(path, opts)?));
     }
@@ -217,7 +215,6 @@ pub fn create(dest: &Path, items: &[InputItem], opts: &CreateOptions, ctl: &Cont
     let threads = opts.thread_count();
     match opts.format {
         Format::Zip => zip::writer::write_zip(out, items, opts, ctl)?,
-        #[cfg(feature = "sevenz")]
         Format::SevenZ => crate::sevenz::writer::write_7z(out, items, opts, ctl)?,
         Format::Tar | Format::TarGz | Format::TarBz2 | Format::TarXz | Format::TarZst => {
             let codec = match opts.format {
@@ -265,4 +262,38 @@ pub fn create(dest: &Path, items: &[InputItem], opts: &CreateOptions, ctl: &Cont
     let parts = staged.commit()?;
     ctl.finish();
     Ok(parts)
+}
+
+/// 按包内路径选条目：路径本身，或者它（作为目录）下面的全部内容。返回升序的下标。
+pub fn select_indices(entries: &[Entry], paths: &[String]) -> Vec<usize> {
+    let wanted: Vec<&str> = paths.iter().map(|p| p.trim_matches('/')).filter(|p| !p.is_empty()).collect();
+    entries
+        .iter()
+        .filter(|e| wanted.iter().any(|w| e.path == *w || (e.path.len() > w.len() && e.path.starts_with(w) && e.path.as_bytes()[w.len()] == b'/')))
+        .map(|e| e.index)
+        .collect()
+}
+
+/// 只校验不落盘：把选中的（None 表示全部）条目完整解一遍，核对 CRC。返回校验过的文件数。
+pub fn test_archive(backend: &mut dyn Backend, indices: Option<&[usize]>, ctl: &Control) -> Result<u64> {
+    let all: Vec<usize>;
+    let indices = match indices {
+        Some(i) => i,
+        None => {
+            all = (0..backend.entries().len()).collect();
+            &all
+        }
+    };
+    ctl.set_total(indices.iter().map(|&i| backend.entries()[i].size).sum());
+    let mut sink = extract::TestSink::default();
+    backend.extract(indices, &mut sink, ctl)?;
+    ctl.finish();
+    Ok(sink.files)
+}
+
+/// 把一个条目的内容读进内存（预览用），超过 limit 字节报错。
+pub fn read_entry(backend: &mut dyn Backend, index: usize, limit: usize, ctl: &Control) -> Result<Vec<u8>> {
+    let mut sink = extract::MemorySink { data: Vec::new(), limit };
+    backend.extract(&[index], &mut sink, ctl)?;
+    Ok(sink.data)
 }

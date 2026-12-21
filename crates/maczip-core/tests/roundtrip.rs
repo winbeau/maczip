@@ -67,6 +67,47 @@ fn tar_family_roundtrip() {
 }
 
 #[test]
+fn sevenz_roundtrip() {
+    roundtrip(Format::SevenZ, |_| {}, None);
+    roundtrip(Format::SevenZ, |o| o.level = 0, None);
+    roundtrip(Format::SevenZ, |o| o.level = 9, None);
+    roundtrip(Format::SevenZ, |o| o.volume_size = Some(120_000), None);
+}
+
+#[test]
+fn sevenz_encrypted_roundtrip() {
+    roundtrip(Format::SevenZ, |_| {}, Some("密码 pass123"));
+    roundtrip(Format::SevenZ, |o| o.encrypt_names = true, Some("密码 pass123"));
+}
+
+#[test]
+fn sevenz_wrong_password() {
+    let tmp = TempDir::new("7z-wrongpw");
+    let tree = make_tree(tmp.path());
+    let ctl = Control::new();
+    for names in [false, true] {
+        let dest = tmp.path().join(format!("p{names}.7z"));
+        let mut opts = CreateOptions::new(Format::SevenZ);
+        opts.password = Some("right".into());
+        opts.encrypt_names = names;
+        pack(&tree, &dest, &opts);
+        let mut sink = maczip_core::extract::TestSink::default();
+        if names {
+            // 文件名也加密：没密码连列表都打不开
+            assert!(matches!(open(&dest, &OpenOptions::default(), &ctl), Err(Error::PasswordRequired)));
+            assert!(matches!(open(&dest, &OpenOptions { password: Some("wrong".into()), ..Default::default() }, &ctl), Err(Error::WrongPassword)));
+        } else {
+            let mut b = open(&dest, &OpenOptions::default(), &ctl).unwrap();
+            assert!(b.info().encrypted);
+            let all: Vec<usize> = (0..b.entries().len()).collect();
+            assert!(matches!(b.extract(&all, &mut sink, &ctl), Err(Error::PasswordRequired)));
+            let mut b = open(&dest, &OpenOptions { password: Some("wrong".into()), ..Default::default() }, &ctl).unwrap();
+            assert!(matches!(b.extract(&all, &mut sink, &ctl), Err(Error::WrongPassword)));
+        }
+    }
+}
+
+#[test]
 fn zip_wrong_password() {
     let tmp = TempDir::new("zip-wrongpw");
     let tree = make_tree(tmp.path());
@@ -197,4 +238,290 @@ fn cancel_leaves_nothing_behind() {
     assert!(matches!(create(&dest2, &items, &CreateOptions::new(Format::Zip), &ctl), Err(Error::Cancelled)));
     let leftovers: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().contains("c2")).collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// 手工拼一个只有「仅存储」条目的 zip，文件名用给定的原始字节（不带 UTF-8 标记）。
+fn raw_name_zip(names: &[&[u8]]) -> Vec<u8> {
+    let mut z = Vec::new();
+    let mut central = Vec::new();
+    for name in names {
+        let data = b"data";
+        let crc = crc32fast::hash(data);
+        let offset = z.len() as u32;
+        let mut common = Vec::new();
+        common.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x5a]);
+        common.extend_from_slice(&crc.to_le_bytes());
+        common.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        common.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        common.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        common.extend_from_slice(&0u16.to_le_bytes());
+        z.extend_from_slice(&[0x50, 0x4b, 3, 4]);
+        z.extend_from_slice(&common);
+        z.extend_from_slice(name);
+        z.extend_from_slice(data);
+        central.extend_from_slice(&[0x50, 0x4b, 1, 2, 20, 0]);
+        central.extend_from_slice(&common);
+        central.extend_from_slice(&[0u8; 10]);
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let cd_off = z.len() as u32;
+    z.extend_from_slice(&central);
+    z.extend_from_slice(&[0x50, 0x4b, 5, 6, 0, 0, 0, 0]);
+    z.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    z.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    z.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    z.extend_from_slice(&cd_off.to_le_bytes());
+    z.extend_from_slice(&0u16.to_le_bytes());
+    z
+}
+
+#[test]
+fn gbk_names_are_detected() {
+    let tmp = TempDir::new("gbk");
+    // 「资料/说明文档.txt」「资料/图片.txt」的 GBK 编码
+    let a: &[u8] = b"\xd7\xca\xc1\xcf/\xcb\xb5\xc3\xf7\xce\xc4\xb5\xb5.txt";
+    let b: &[u8] = b"\xd7\xca\xc1\xcf/\xcd\xbc\xc6\xac.txt";
+    let arc = tmp.path().join("gbk.zip");
+    std::fs::write(&arc, raw_name_zip(&[a, b])).unwrap();
+    let ctl = Control::new();
+    let backend = open(&arc, &OpenOptions::default(), &ctl).unwrap();
+    assert_eq!(backend.info().encoding, "GB18030");
+    assert!(backend.info().encoding_detected);
+    let names: Vec<&str> = backend.entries().iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(names, ["资料/说明文档.txt", "资料/图片.txt"]);
+    // 手动指定编码时照指定的来
+    let forced = open(&arc, &OpenOptions { encoding: Some("Big5".into()), ..Default::default() }, &ctl).unwrap();
+    assert_eq!(forced.info().encoding, "Big5");
+    assert_ne!(forced.entries()[0].path, "资料/说明文档.txt");
+    // 解压后磁盘上的名字是对的
+    let out = unpack(&arc, &tmp.path().join("out"), None);
+    assert!(out.outputs[0].join("说明文档.txt").exists(), "{:?}", snapshot(&out.outputs[0]));
+}
+
+#[test]
+fn large_file_paths() {
+    // 超过 32 MB 的文件走流式并行压缩；zip 和 7z 都要对得上
+    let tmp = TempDir::new("large");
+    let dir = tmp.path().join("大文件");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut data = noise(6 << 20, 7);
+    for i in 0..5 {
+        let chunk: Vec<u8> = (0..(6usize << 20)).map(|j| ((j / 97) as u8).wrapping_mul(i + 3)).collect();
+        data.extend_from_slice(&chunk);
+    }
+    data.truncate((34 << 20) + 12345);
+    std::fs::write(dir.join("big.bin"), &data).unwrap();
+    // 恰好是分片大小整数倍的文件：最后一片为空的情况
+    std::fs::write(dir.join("exact.bin"), &data[..33 << 20]).unwrap();
+    let want = snapshot(&dir);
+    for (format, password, volume) in [
+        (Format::Zip, None, None),
+        (Format::Zip, Some("pw"), Some(5u64 << 20)),
+        (Format::Zip, None, Some(3 << 20)),
+        (Format::SevenZ, Some("pw"), None),
+    ] {
+        let dest = tmp.path().join(format!("l-{}-{}.{}", password.is_some(), volume.is_some(), format.extension()));
+        let mut opts = CreateOptions::new(format);
+        opts.level = 1;
+        opts.password = password.map(|s: &str| s.to_string());
+        opts.volume_size = volume;
+        let parts = pack(&dir, &dest, &opts);
+        let out = tmp.path().join(format!("o-{}-{}-{}", format.extension(), password.is_some(), volume.is_some()));
+        let report = unpack(&parts[0], &out, password);
+        assert_eq!(snapshot(&report.outputs[0]), want, "{} 大文件往返不一致", format.label());
+        if format == Format::Zip && password.is_none() && volume.is_none() {
+            run(Command::new("unzip").arg("-tq").arg(&dest));
+        }
+    }
+}
+
+#[test]
+fn executable_filter_roundtrip() {
+    // 伪造 ARM64 和 x86-64 的 Mach-O 头，让 7z 写入走可执行文件过滤器
+    let tmp = TempDir::new("bcj");
+    let dir = tmp.path().join("bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, cpu) in [("arm64.dylib", 0x0100_000Cu32), ("x64.dylib", 0x0100_0007)] {
+        let mut data = vec![0xCF, 0xFA, 0xED, 0xFE];
+        data.extend_from_slice(&cpu.to_le_bytes());
+        // 像机器码的内容：大量重复的 bl / call 指令夹杂噪声
+        for i in 0..40_000u32 {
+            data.extend_from_slice(&(0x9400_0000u32 | (i * 37 % 0x3FF_FFFF)).to_le_bytes());
+            data.extend_from_slice(&[0xE8, (i % 251) as u8, 0x12, 0x00, 0x00]);
+        }
+        std::fs::write(dir.join(name), data).unwrap();
+    }
+    std::fs::write(dir.join("readme.txt"), "text ".repeat(5000)).unwrap();
+    let want = snapshot(&dir);
+    for password in [None, Some("pw")] {
+        let dest = tmp.path().join(format!("b{}.7z", password.is_some()));
+        let mut opts = CreateOptions::new(Format::SevenZ);
+        opts.password = password.map(|s: &str| s.to_string());
+        opts.encrypt_names = password.is_some();
+        pack(&dir, &dest, &opts);
+        let ctl = Control::new();
+        let b = open(&dest, &OpenOptions { password: opts.password.clone(), ..Default::default() }, &ctl).unwrap();
+        assert!(b.entries().iter().any(|e| e.method.contains("BCJ")), "应当用上过滤器");
+        let report = unpack(&dest, &tmp.path().join(format!("o{}", password.is_some())), password);
+        assert_eq!(snapshot(&report.outputs[0]), want);
+        if let Some(z) = seven_zip() {
+            let mut cmd = Command::new(z);
+            cmd.arg("t").arg(format!("-p{}", password.unwrap_or("x"))).arg(&dest);
+            assert!(run(&mut cmd).contains("Everything is Ok"));
+        }
+    }
+}
+
+#[test]
+fn extract_selected_and_conflicts() {
+    let tmp = TempDir::new("select");
+    let tree = make_tree(tmp.path());
+    for format in [Format::Zip, Format::SevenZ, Format::TarGz] {
+        let dest = tmp.path().join(format!("s.{}", format.extension()));
+        pack(&tree, &dest, &CreateOptions::new(format));
+        let ctl = Control::new();
+        let mut b = open(&dest, &OpenOptions::default(), &ctl).unwrap();
+        // 只取包内 a/b 这个子目录，并去掉前面的路径
+        let picked = select_indices(b.entries(), &["样本 sample/a/b".to_string()]);
+        assert!(picked.len() >= 5, "{picked:?}");
+        let out = tmp.path().join(format!("pick-{}", format.extension()));
+        let opts = ExtractOptions {
+            dest: out.clone(),
+            smart_folder: false,
+            archive_name: "s".into(),
+            conflict: Conflict::Rename,
+            strip_prefix: "样本 sample/a".into(),
+            archive_path: None,
+        };
+        let report = extract_to_dir(b.as_mut(), Some(&picked), &opts, &ctl).unwrap();
+        assert_eq!(report.outputs, vec![out.join("b")]);
+        assert_eq!(snapshot(&out.join("b")), snapshot(&tree.join("a/b")), "{}", format.label());
+        // 再解一次：改名策略下得到「b 2」
+        let again = extract_to_dir(b.as_mut(), Some(&picked), &opts, &ctl).unwrap();
+        assert_eq!(again.outputs, vec![out.join("b 2")]);
+        // 跳过策略：已有的文件保持原样
+        std::fs::write(out.join("b/一个字节"), b"changed").unwrap();
+        let skip = ExtractOptions { conflict: Conflict::Skip, ..opts.clone() };
+        extract_to_dir(b.as_mut(), Some(&picked), &skip, &ctl).unwrap();
+        assert_eq!(std::fs::read(out.join("b/一个字节")).unwrap(), b"changed");
+        // 覆盖策略：换回包里的内容
+        let over = ExtractOptions { conflict: Conflict::Overwrite, ..opts.clone() };
+        extract_to_dir(b.as_mut(), Some(&picked), &over, &ctl).unwrap();
+        assert_eq!(std::fs::read(out.join("b/一个字节")).unwrap(), b"x");
+        // 暂存目录都清掉了
+        let leftovers: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".maczip")).collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // 取单个文件到内存
+        let idx = b.entries().iter().find(|e| e.path.ends_with("读我.txt")).unwrap().index;
+        let data = read_entry(b.as_mut(), idx, 1 << 20, &ctl).unwrap();
+        assert_eq!(data, std::fs::read(tree.join("读我.txt")).unwrap());
+    }
+}
+
+#[test]
+fn interop_with_7zip() {
+    let Some(z) = seven_zip() else {
+        eprintln!("没找到 7-Zip（设置 MZ_7ZZ 指向 7zz），跳过互通测试");
+        return;
+    };
+    let tmp = TempDir::new("7zip");
+    let tree = make_tree(tmp.path());
+    let want = snapshot(&tree);
+    // 我们做的包，7-Zip 能校验
+    for (name, format, password, names) in [
+        ("a.7z", Format::SevenZ, None, false),
+        ("b.7z", Format::SevenZ, Some("密码X"), false),
+        ("c.7z", Format::SevenZ, Some("密码X"), true),
+        ("d.zip", Format::Zip, None, false),
+        ("e.zip", Format::Zip, Some("密码X"), false),
+        ("f.tar.zst", Format::TarZst, None, false),
+        ("g.tar.xz", Format::TarXz, None, false),
+    ] {
+        let dest = tmp.path().join(name);
+        let mut opts = CreateOptions::new(format);
+        opts.password = password.map(|s: &str| s.to_string());
+        opts.encrypt_names = names;
+        pack(&tree, &dest, &opts);
+        let mut cmd = Command::new(&z);
+        cmd.arg("t").arg(format!("-p{}", password.unwrap_or("x"))).arg(&dest);
+        assert!(run(&mut cmd).contains("Everything is Ok"), "7-Zip 校验 {name} 失败");
+    }
+    // 7-Zip 做的包，我们能解，内容一致
+    for (name, args, password) in [
+        ("z1.7z", vec![], None),
+        ("z2.7z", vec!["-p密码X", "-mhe=on"], Some("密码X")),
+        ("z3.7z", vec!["-m0=PPMd"], None),
+        ("z4.7z", vec!["-m0=BZip2"], None),
+        ("z5.7z", vec!["-m0=Deflate"], None),
+        ("z6.7z", vec!["-m0=LZMA", "-ms=off"], None),
+        // 7-Zip 不接受用非 ASCII 密码创建 zip，这两项用英文密码
+        ("z7.zip", vec!["-pPass-123", "-mem=AES256"], Some("Pass-123")),
+        ("z8.zip", vec!["-mm=LZMA"], None),
+        ("z9.zip", vec!["-mm=BZip2"], None),
+        ("z10.zip", vec!["-pPass-123", "-mem=ZipCrypto"], Some("Pass-123")),
+        ("z11.zip", vec!["-mm=PPMd"], None),
+        ("z12.zip", vec!["-mm=Deflate64"], None),
+        ("z13.tar", vec![], None),
+    ] {
+        let dest = tmp.path().join(name);
+        let mut cmd = Command::new(&z);
+        cmd.current_dir(tmp.path()).arg("a").arg("-snl").args(&args).arg(&dest).arg("样本 sample");
+        run(&mut cmd);
+        let report = unpack(&dest, &tmp.path().join(format!("o-{name}")), password);
+        assert_eq!(snapshot(&report.outputs[0]), want, "解 7-Zip 做的 {name} 结果不一致");
+    }
+    // 7-Zip 的分卷
+    let vol = tmp.path().join("v.7z");
+    let mut cmd = Command::new(&z);
+    cmd.current_dir(tmp.path()).arg("a").arg("-snl").arg("-v100k").arg(&vol).arg("样本 sample");
+    run(&mut cmd);
+    let report = unpack(&tmp.path().join("v.7z.001"), &tmp.path().join("o-vol"), None);
+    assert_eq!(snapshot(&report.outputs[0]), want);
+    // 缺一卷时报缺卷或损坏，而不是崩溃
+    std::fs::remove_file(tmp.path().join("v.7z.002")).unwrap();
+    let ctl = Control::new();
+    assert!(open(&tmp.path().join("v.7z.001"), &OpenOptions::default(), &ctl).is_err());
+}
+
+#[test]
+fn rar_fixtures() {
+    // RAR 只能解不能做，样本要外部提供：MZ_RAR_FIXTURES 指向放着 rar5.rar 等文件的目录
+    let Ok(dir) = std::env::var("MZ_RAR_FIXTURES") else {
+        eprintln!("没设置 MZ_RAR_FIXTURES，跳过 RAR 测试");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let ctl = Control::new();
+    for name in ["rar4.rar", "rar5.rar", "solid4.rar", "solid5.rar", "store5.rar", "vol4.rar", "vol5.part1.rar", "symlink5.rar"] {
+        let path = dir.join(name);
+        if !path.exists() {
+            continue;
+        }
+        let mut b = open(&path, &OpenOptions::default(), &ctl).unwrap();
+        assert_eq!(b.info().format, Format::Rar);
+        assert!(!b.entries().is_empty());
+        let n = test_archive(b.as_mut(), None, &ctl).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(n > 0, "{name}");
+        // 固实包里只取最后一个文件也要对
+        let last = b.entries().iter().rev().find(|e| !e.is_dir && !e.is_symlink && e.size > 0).unwrap().index;
+        let data = read_entry(b.as_mut(), last, 64 << 20, &ctl).unwrap();
+        assert_eq!(data.len() as u64, b.entries()[last].size, "{name}");
+        if let Some(crc) = b.entries()[last].crc32 {
+            assert_eq!(crc32fast::hash(&data), crc, "{name}");
+        }
+    }
+    for name in ["pw-data5.rar", "pw-header5.rar", "pw-data4.rar", "pw-header4.rar"] {
+        let path = dir.join(name);
+        if !path.exists() {
+            continue;
+        }
+        let with = |pw: Option<&str>| -> Result<u64> {
+            let mut b = open(&path, &OpenOptions { password: pw.map(|s| s.to_string()), ..Default::default() }, &ctl)?;
+            test_archive(b.as_mut(), None, &ctl)
+        };
+        assert!(with(Some("pass123")).is_ok(), "{name}");
+        assert!(matches!(with(None), Err(Error::PasswordRequired)), "{name}");
+        assert!(matches!(with(Some("nope")), Err(Error::WrongPassword)), "{name}");
+    }
 }
