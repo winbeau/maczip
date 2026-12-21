@@ -8,6 +8,7 @@
     <img src="https://img.shields.io/badge/macOS-26%2B-0A84FF?logo=apple&logoColor=white" alt="macOS 26+">
     <img src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white" alt="Swift 6">
     <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT 许可证"></a>
   </p>
 
   <p><a href="https://winbeau.github.io/maczip/">演示页</a> · <a href="https://github.com/winbeau/maczip/releases/latest">下载</a> · <a href="#安装">安装</a> · <a href="#功能">功能</a> · <a href="#从源码构建">构建</a></p>
@@ -160,4 +161,6 @@ zip、7z、tar 这些容器格式的解析和写入是这个项目自己实现�
 
 ## 许可
 
-还没有选定开源许可证，选定之前保留所有权利。
+[MIT](LICENSE)。
+
+用到的第三方库各有自己的许可证（MIT、Apache-2.0、BSD 等），都通过 crates.io 引入，没有把它们的源码放进这个仓库。RAR 解压用的是纯 Rust 的 `rars`（Apache-2.0）。
