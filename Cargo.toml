@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = ["crates/maczip-core", "crates/maczip-ffi", "crates/maczip-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# 压缩算法（只做编解码，容器格式由 maczip-core 自己实现）
+flate2 = "1"
+bzip2 = "0.6"
+zstd = { version = "0.14", features = ["zstdmt"] }
+lzma-rust2 = "0.27"
+ppmd-rust = "1"
+deflate64 = "0.1"
+crc32fast = "1"
+# 加密原语
+aes = "0.9"
+hmac = "0.13"
+pbkdf2 = { version = "0.13", features = ["hmac"] }
+sha1 = "0.11"
+sha2 = "0.11"
+getrandom = "0.4"
+# 文件名编码
+encoding_rs = "0.8"
+chardetng = "1"
+unicode-normalization = "0.1"
+# RAR 只解压
+rars = { version = "0.13", default-features = false, features = ["encryption", "parallel", "cjk-names"] }
+# 并行
+rayon = "1"
+# FFI 与 CLI
+uniffi = "0.33"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

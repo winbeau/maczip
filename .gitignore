@@ -1,0 +1,7 @@
+target/
+.DS_Store
+dist/
+apple/Generated/
+apple/*.xcodeproj
+apple/build/
+.agy-staff/

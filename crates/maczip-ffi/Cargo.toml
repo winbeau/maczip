@@ -1,0 +1,19 @@
+[package]
+name = "maczip-ffi"
+description = "MacZip 引擎的 UniFFI 导出层"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+name = "maczip_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+maczip-core = { path = "../maczip-core" }
+uniffi = { workspace = true, features = ["cli"] }
+thiserror.workspace = true
