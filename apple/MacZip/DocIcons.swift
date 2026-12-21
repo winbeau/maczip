@@ -303,8 +303,9 @@ enum DocIcons {
 
     /// 把 `choice` 这套图标装进应用包。`resign` 为假时只写文件（构建脚本用，随后由脚本统一签名）。
     ///
-    /// 系统的图标缓存是按图标文件的路径记的，文件名不变就会一直显示旧图。
-    /// 所以每次都给图标文件起带新批次号的名字，并把 Info.plist 里的引用一起改掉。
+    /// 图标要登记在两处：文稿类型（`CFBundleTypeIconFile`）和类型声明（`UTTypeIconFile`）。
+    /// 访达优先用类型声明里的图标，只登记文稿类型的话，会被别的压缩软件声明的图标盖掉。
+    /// 系统的图标缓存是按图标文件的路径记的，所以每次都给图标文件起带新批次号的名字，并把两处引用一起改掉。
     static func install(choice: String, resign: Bool) throws {
         guard let artURL = artURL(for: choice), let art = loadImage(artURL) else {
             throw Failure(message: "找不到这套图标的底图。")
@@ -337,6 +338,14 @@ enum DocIcons {
             types[index]["CFBundleTypeIconFile"] = "\(kind.file)_\(batch)"
         }
         info["CFBundleDocumentTypes"] = types
+        // 访达优先用类型声明里的图标（别的压缩软件也会声明），所以这里的引用也要一起换
+        if var declared = info["UTImportedTypeDeclarations"] as? [[String: Any]] {
+            for index in declared.indices {
+                guard let name = declared[index]["UTTypeIconFile"] as? String, let kind = kind(forIconName: name) else { continue }
+                declared[index]["UTTypeIconFile"] = "\(kind.file)_\(batch)"
+            }
+            info["UTImportedTypeDeclarations"] = declared
+        }
         let newPlist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
 
         // 先把现在的样子留一份，签名失败时原样放回去
@@ -387,10 +396,5 @@ enum DocIcons {
                 Log.app.notice("启动时恢复压缩包图标失败：\(error.localizedDescription, privacy: .public)")
             }
         }
-    }
-
-    /// 重新打开访达，让它丢掉缓存的旧图标。
-    static func restartFinder() {
-        run("/usr/bin/killall", ["Finder"])
     }
 }

@@ -253,6 +253,30 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
+			<string>public.zip-archive</string>
+			<key>UTTypeDescription</key>
+			<string>ZIP 压缩包</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-zip</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>zip</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/zip</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
 			<string>org.7-zip.7-zip-archive</string>
 			<key>UTTypeDescription</key>
 			<string>7z 压缩包</string>
@@ -261,6 +285,8 @@
 				<string>public.data</string>
 				<string>public.archive</string>
 			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-7z</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -283,6 +309,8 @@
 				<string>public.data</string>
 				<string>public.archive</string>
 			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-rar</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -297,19 +325,86 @@
 		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.facebook.zst-archive</string>
+			<string>public.tar-archive</string>
 			<key>UTTypeDescription</key>
-			<string>Zstandard 压缩文件</string>
+			<string>tar 压缩包</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
 				<string>public.archive</string>
 			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-tar</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
-					<string>zst</string>
+					<string>tar</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-tar</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.gnu.gnu-zip-tar-archive</string>
+			<key>UTTypeDescription</key>
+			<string>tgz 压缩包</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-tgz</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>tgz</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>public.tar-bzip2-archive</string>
+			<key>UTTypeDescription</key>
+			<string>tbz2 压缩包</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-tbz</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>tbz2</string>
+					<string>tbz</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.tukaani.tar-xz-archive</string>
+			<key>UTTypeDescription</key>
+			<string>txz 压缩包</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-txz</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>txz</string>
 				</array>
 			</dict>
 		</dict>
@@ -317,17 +412,116 @@
 			<key>UTTypeIdentifier</key>
 			<string>com.facebook.tar-zst-archive</string>
 			<key>UTTypeDescription</key>
-			<string>tar.zst 归档</string>
+			<string>tzst 压缩包</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
 				<string>public.archive</string>
 			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-tzst</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
 					<string>tzst</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.gnu.gnu-zip-archive</string>
+			<key>UTTypeDescription</key>
+			<string>gz 压缩包</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-gz</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>gz</string>
+					<string>gzip</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/gzip</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>public.bzip2-archive</string>
+			<key>UTTypeDescription</key>
+			<string>bz2 压缩包</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-bz2</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>bz2</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-bzip2</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.tukaani.xz-archive</string>
+			<key>UTTypeDescription</key>
+			<string>xz 压缩包</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-xz</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>xz</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-xz</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.facebook.zst-archive</string>
+			<key>UTTypeDescription</key>
+			<string>zst 压缩包</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeIconFile</key>
+			<string>doc-zst</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>zst</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/zstd</string>
 				</array>
 			</dict>
 		</dict>

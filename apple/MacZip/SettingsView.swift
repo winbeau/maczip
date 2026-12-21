@@ -89,12 +89,7 @@ struct SettingsView: View {
             } header: {
                 Text("压缩包图标")
             } footer: {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("压缩包在访达里显示的样子。换了以后访达一般几秒内更新，没变化可以点右边的按钮。")
-                    Spacer()
-                    Button("重新打开访达") { DocIcons.restartFinder() }
-                        .controlSize(.small)
-                }
+                Text("压缩包在访达里显示的样子。系统会把文件图标缓存起来，换了以后一般要重启电脑，访达里才会全部换成新的。")
             }
             Section {
                 ForEach(handlers) { row in
@@ -188,7 +183,7 @@ extension SettingsView {
             do {
                 try await offMainThrowing { try DocIcons.install(choice: id, resign: true) }
                 docIcon = id
-                iconMessage = "已换成新图标。"
+                iconMessage = "已换成新图标。访达里的旧图标是系统缓存的，重启电脑后会全部更新。"
             } catch {
                 iconMessage = "没有换成：\(error.localizedDescription)"
             }

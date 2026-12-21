@@ -1,0 +1,27 @@
+name: 发布
+
+# 推送 v 开头的标签时构建应用，并把 MacZip.zip 挂到对应的 Release 上。
+# 构建没有开发者证书签名，也没有公证，下载后首次打开需要在“隐私与安全性”里放行。
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+      - name: 构建
+        run: scripts/build-app.sh
+      - name: 打包
+        run: ditto -c -k --keepParent dist.noindex/MacZip.app MacZip.zip
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" MacZip.zip --title "MacZip $GITHUB_REF_NAME" --generate-notes

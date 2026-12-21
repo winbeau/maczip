@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacZip：macOS 原生的压缩与解压工具</title>
+<meta name="description" content="MacZip 是 macOS 原生的压缩与解压工具：不解压直接浏览、在压缩包里删除文件、访达右键和工具栏按钮、中文文件名不乱码。">
+<link rel="icon" href="assets/icon.png">
+<meta property="og:title" content="MacZip">
+<meta property="og:description" content="macOS 原生的压缩与解压工具，Swift 写界面，Rust 写引擎。">
+<meta property="og:image" content="assets/browser.png">
+<style>
+  :root {
+    --bg: #f4f6fb; --ink: #14171f; --muted: #5b6472; --line: rgba(20,23,31,.1);
+    --card: rgba(255,255,255,.72); --accent: #1f6fff; --accent-ink: #fff; --row: rgba(20,23,31,.045);
+    --sel: rgba(31,111,255,.16); --shadow: 0 18px 50px rgba(30,50,110,.16);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1118; --ink: #eef1f7; --muted: #9aa4b5; --line: rgba(255,255,255,.12);
+      --card: rgba(34,39,52,.66); --accent: #4d94ff; --accent-ink: #06122a; --row: rgba(255,255,255,.05);
+      --sel: rgba(77,148,255,.26); --shadow: 0 18px 50px rgba(0,0,0,.5);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; color: var(--ink); background: var(--bg);
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .backdrop {
+    position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background:
+      radial-gradient(60vw 50vh at 12% 0%, rgba(47,123,255,.28), transparent 70%),
+      radial-gradient(50vw 45vh at 92% 12%, rgba(25,198,217,.24), transparent 70%),
+      radial-gradient(60vw 50vh at 60% 100%, rgba(140,110,255,.16), transparent 70%);
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+  header.top { display: flex; align-items: center; gap: 12px; padding: 20px 0; }
+  header.top img { width: 34px; height: 34px; }
+  header.top b { font-size: 18px; letter-spacing: .2px; }
+  header.top nav { margin-left: auto; display: flex; gap: 22px; font-size: 15px; }
+  header.top nav a { color: var(--muted); }
+
+  .hero { text-align: center; padding: 56px 0 28px; }
+  .hero img.logo { width: 132px; height: 132px; filter: drop-shadow(0 16px 30px rgba(31,111,255,.35)); }
+  .hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.12; margin: 22px 0 14px; letter-spacing: -.5px; }
+  .hero p { font-size: clamp(17px, 2.2vw, 20px); color: var(--muted); max-width: 620px; margin: 0 auto 28px; }
+  .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 999px;
+    font-weight: 600; font-size: 16px; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%);
+  }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+  .btn:hover { text-decoration: none; filter: brightness(1.06); }
+  .hero small { display: block; margin-top: 16px; color: var(--muted); font-size: 14px; }
+
+  section { padding: 44px 0; }
+  h2 { font-size: clamp(26px, 3.4vw, 34px); margin: 0 0 8px; letter-spacing: -.2px; }
+  .lead { color: var(--muted); margin: 0 0 26px; max-width: 640px; }
+  .glass {
+    background: var(--card); border: 1px solid var(--line); border-radius: 22px; box-shadow: var(--shadow);
+    backdrop-filter: blur(26px) saturate(170%); -webkit-backdrop-filter: blur(26px) saturate(170%);
+  }
+
+  /* 可以点的演示窗口 */
+  .window { overflow: hidden; }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .lights { display: flex; gap: 7px; margin-right: 6px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+  .title { font-weight: 600; font-size: 14px; line-height: 1.3; margin-right: auto; }
+  .title span { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+  .tool {
+    font: inherit; font-size: 14px; color: var(--ink); padding: 7px 14px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--row);
+  }
+  .tool:hover:not(:disabled) { background: var(--sel); }
+  .tool:disabled { opacity: .4; cursor: default; }
+  .tool.danger:not(:disabled) { color: #e5484d; }
+  .tool:focus-visible, .rowbtn:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+  th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12.5px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  td { padding: 0; }
+  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.num, td.kind { padding: 9px 16px; color: var(--muted); white-space: nowrap; }
+  tbody tr:nth-child(even) { background: var(--row); }
+  tbody tr.on { background: var(--sel); }
+  .rowbtn { all: unset; display: flex; align-items: center; gap: 10px; padding: 9px 16px; width: 100%; box-sizing: border-box; cursor: default; }
+  .rowbtn .ico { width: 20px; text-align: center; }
+  .status { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  .crumb button { all: unset; cursor: pointer; color: var(--accent); }
+  .empty { padding: 34px 16px; text-align: center; color: var(--muted); }
+  .hint { color: var(--muted); font-size: 14px; margin-top: 12px; }
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
+    padding: 11px 20px; border-radius: 999px; font-size: 15px; transition: opacity .2s, transform .2s;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  @media (prefers-reduced-motion: reduce) { .toast { transition: none; } html { scroll-behavior: auto; } }
+  @media (max-width: 640px) { .kind, th.kind { display: none; } header.top nav { gap: 14px; } }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
+  .feature { padding: 22px; box-shadow: none; }
+  .feature h3 { margin: 0 0 6px; font-size: 17px; }
+  .feature p { margin: 0; color: var(--muted); font-size: 15px; }
+  .feature .emoji { font-size: 26px; display: block; margin-bottom: 10px; }
+
+  .icons { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; padding: 22px 12px; }
+  .icons figure { margin: 0; text-align: center; font-size: 13px; color: var(--muted); }
+  .icons img { width: 108px; height: 108px; display: block; }
+
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 22px; align-items: start; }
+  .shots figure { margin: 0; }
+  .shots img { width: 100%; display: block; border-radius: 16px; border: 1px solid var(--line); box-shadow: var(--shadow); }
+  .shots figcaption { color: var(--muted); font-size: 14px; margin-top: 10px; text-align: center; }
+
+  .formats { padding: 6px 6px; overflow-x: auto; }
+  .formats table { min-width: 560px; }
+  .formats td, .formats th { padding: 11px 16px; }
+  .formats td { color: var(--ink); }
+  .formats td:first-child { font-weight: 600; white-space: nowrap; }
+
+  pre { margin: 0; padding: 18px 20px; overflow-x: auto; font: 14px/1.7 ui-monospace, "SF Mono", Menlo, monospace; }
+  ol.steps { padding-left: 22px; color: var(--muted); }
+  ol.steps b { color: var(--ink); }
+  footer { padding: 36px 0 56px; color: var(--muted); font-size: 14px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="backdrop"></div>
+<div class="wrap">
+  <header class="top">
+    <img src="assets/icon.png" alt="">
+    <b>MacZip</b>
+    <nav>
+      <a href="#try">试一试</a>
+      <a href="#features">功能</a>
+      <a href="#build">安装</a>
+      <a href="https://github.com/winbeau/maczip">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <img class="logo" src="assets/icon.png" alt="MacZip 图标">
+      <h1>打开压缩包，<br>像打开文件夹一样</h1>
+      <p>macOS 原生的压缩与解压工具。不用先解压就能浏览、预览、取出和删除里面的文件。</p>
+      <div class="actions">
+        <a class="btn primary" href="#build">从源码安装</a>
+        <a class="btn" href="https://github.com/winbeau/maczip">查看源码</a>
+      </div>
+      <small>需要 macOS 26 或更新的系统 · Swift 写界面 · Rust 写引擎</small>
+    </div>
+
+    <section id="try">
+      <h2>在这里试一试</h2>
+      <p class="lead">下面是用网页仿的压缩包窗口，操作方式和应用里一样：双击文件夹进去，选中几项后解压或删除。</p>
+      <div class="glass window" id="demo">
+        <div class="bar">
+          <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="title">项目资料.zip<span id="summary"></span></div>
+          <button class="tool" id="back" type="button">‹ 上一级</button>
+          <button class="tool" id="extract" type="button">解压</button>
+          <button class="tool danger" id="delete" type="button">删除</button>
+          <button class="tool" id="reset" type="button">还原</button>
+        </div>
+        <table>
+          <thead><tr><th>名称</th><th class="num">大小</th><th class="kind">种类</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="empty" id="empty" hidden>这个文件夹是空的</div>
+        <div class="status"><span class="crumb" id="crumb"></span><span id="count"></span></div>
+      </div>
+      <p class="hint">单击选中，按住 ⌘ 或 Ctrl 可以多选；双击文件夹（或选中后按回车）进入。删除后压缩包的大小会跟着变。</p>
+    </section>
+
+    <section id="features">
+      <h2>功能</h2>
+      <p class="lead">日常用到的都在，少用的选项不摆在界面上。</p>
+      <div class="grid">
+        <div class="glass feature"><span class="emoji">📦</span><h3>常见格式都能开</h3><p>zip、7z、tar.gz、tar.xz、tar.zst 可以压缩和解压，rar 可以解压，分卷也认。</p></div>
+        <div class="glass feature"><span class="emoji">👀</span><h3>不解压直接看</h3><p>像文件夹一样浏览，按空格预览，把要的文件直接拖到访达。</p></div>
+        <div class="glass feature"><span class="emoji">🗑️</span><h3>直接改压缩包</h3><p>在包里删掉不要的文件或文件夹，压缩包随即更新，不用解开再重新打包。</p></div>
+        <div class="glass feature"><span class="emoji">🖱️</span><h3>访达里一点就用</h3><p>右键菜单、工具栏按钮、双击打开、空格预览，可以设成系统默认。</p></div>
+        <div class="glass feature"><span class="emoji">🀄</span><h3>中文文件名不乱码</h3><p>Windows 上打的压缩包自动识别编码，不用手动选。</p></div>
+        <div class="glass feature"><span class="emoji">🔒</span><h3>加密和安全解压</h3><p>AES-256 密码保护；压缩包里的可疑路径不会写到目标文件夹以外。</p></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>压缩包图标，挑一个顺眼的</h2>
+      <p class="lead">内置 7 套，也可以导入自己的方形图片。每种格式的图标上带着格式名。</p>
+      <div class="glass icons">
+        <figure><img src="assets/doc-ocean.png" alt="海蓝"><figcaption>海蓝</figcaption></figure>
+        <figure><img src="assets/doc-graphite.png" alt="石墨"><figcaption>石墨</figcaption></figure>
+        <figure><img src="assets/doc-kraft.png" alt="牛皮纸"><figcaption>牛皮纸</figcaption></figure>
+        <figure><img src="assets/doc-sunset.png" alt="日落"><figcaption>日落</figcaption></figure>
+        <figure><img src="assets/doc-mint.png" alt="薄荷"><figcaption>薄荷</figcaption></figure>
+        <figure><img src="assets/doc-lavender.png" alt="薰衣草"><figcaption>薰衣草</figcaption></figure>
+        <figure><img src="assets/doc-cute.png" alt="小纸箱"><figcaption>小纸箱</figcaption></figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>应用里的样子</h2>
+      <p class="lead">下面是应用窗口的画面。窗口用的是系统的液态玻璃，实际的通透效果以应用里为准。</p>
+      <div class="shots">
+        <figure><img src="assets/browser.png" alt="浏览压缩包内容的窗口" loading="lazy"><figcaption>浏览压缩包</figcaption></figure>
+        <figure><img src="assets/home.png" alt="把文件拖进来的首页" loading="lazy"><figcaption>把文件拖进来</figcaption></figure>
+        <figure><img src="assets/compress.jpg" alt="新建压缩包的选项" loading="lazy"><figcaption>新建压缩包</figcaption></figure>
+        <figure><img src="assets/settings.png" alt="设置窗口" loading="lazy"><figcaption>设置</figcaption></figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>支持的格式</h2>
+      <div class="glass formats">
+        <table>
+          <thead><tr><th>格式</th><th>解压</th><th>压缩</th><th>密码</th><th>在包内删除</th></tr></thead>
+          <tbody>
+            <tr><td>zip</td><td>✓</td><td>✓</td><td>AES-256</td><td>✓ 不重新压缩</td></tr>
+            <tr><td>7z</td><td>✓</td><td>✓</td><td>AES-256，可加密文件名</td><td>✓ 重新打包</td></tr>
+            <tr><td>tar 系列</td><td>✓</td><td>✓</td><td>—</td><td>✓</td></tr>
+            <tr><td>gz / bz2 / xz / zst</td><td>✓</td><td>—</td><td>—</td><td>—</td></tr>
+            <tr><td>rar</td><td>✓</td><td>—</td><td>✓</td><td>—</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="build">
+      <h2>安装</h2>
+      <p class="lead">目前需要自己从源码构建。装好 Xcode 和 Rust 后运行：</p>
+      <div class="glass"><pre><code>brew install xcodegen
+git clone https://github.com/winbeau/maczip.git
+cd maczip
+scripts/build-app.sh --install</code></pre></div>
+      <ol class="steps">
+        <li><b>打开访达扩展</b>：系统设置 → 通用 → 登录项与扩展 → 访达扩展。</li>
+        <li><b>设为默认打开方式</b>：MacZip 设置（⌘,）→“全部用 MacZip 打开”。</li>
+      </ol>
+      <p class="hint">现在的构建没有开发者证书签名，也没有公证，只适合在自己编译的电脑上用。</p>
+    </section>
+  </main>
+
+  <footer>MacZip · <a href="https://github.com/winbeau/maczip">github.com/winbeau/maczip</a></footer>
+</div>
+<div class="toast glass" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  const make = () => ({
+    "文档": { "季度总结.docx": [312000, "Word 文稿"], "会议纪要.md": [61000, "Markdown"], "预算.xlsx": [88000, "Excel 表格"] },
+    "源代码": { "src": { "main.rs": [4200, "Rust 源码"], "lib.rs": [18300, "Rust 源码"] }, "Cargo.toml": [640, "TOML"] },
+    "设计稿": { "首页.fig": [2400000, "Figma 文稿"], "图标.png": [820000, "PNG 图像"] },
+    "产品演示.key": [5200000, "Keynote 文稿"],
+    "合影.jpg": [1300000, "JPEG 图像"],
+    "读我.txt": [420, "文本"],
+  });
+  let root = make(), path = [], picked = new Set();
+  const $ = id => document.getElementById(id);
+  const isDir = v => !Array.isArray(v);
+  const size = v => isDir(v) ? Object.values(v).reduce((a, x) => a + size(x), 0) : v[0];
+  const files = v => isDir(v) ? Object.values(v).reduce((a, x) => a + files(x), 0) : 1;
+  const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : n >= 1e3 ? Math.round(n / 1e3) + " KB" : n + " 字节";
+  const here = () => path.reduce((d, k) => d[k], root);
+  let timer;
+  const toast = text => { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(timer); timer = setTimeout(() => t.classList.remove("show"), 2200); };
+
+  function enter(name) { path.push(name); picked.clear(); draw(); }
+  function draw() {
+    const dir = here();
+    const names = Object.keys(dir).sort((a, b) => isDir(dir[b]) - isDir(dir[a]) || a.localeCompare(b, "zh"));
+    const body = $("rows"); body.textContent = "";
+    for (const name of names) {
+      const v = dir[name], tr = document.createElement("tr");
+      if (picked.has(name)) tr.className = "on";
+      const btn = document.createElement("button");
+      btn.className = "rowbtn"; btn.type = "button"; btn.setAttribute("aria-pressed", picked.has(name));
+      const ico = document.createElement("span"); ico.className = "ico"; ico.textContent = isDir(v) ? "📁" : "📄"; ico.setAttribute("aria-hidden", "true");
+      btn.append(ico, name);
+      btn.onclick = e => { if (!(e.metaKey || e.ctrlKey)) { const only = picked.size === 1 && picked.has(name); picked.clear(); if (!only) picked.add(name); } else picked.has(name) ? picked.delete(name) : picked.add(name); draw(); body.querySelectorAll(".rowbtn")[names.indexOf(name)]?.focus(); };
+      btn.ondblclick = () => isDir(v) && enter(name);
+      btn.onkeydown = e => { if (e.key === "Enter" && isDir(v)) { e.preventDefault(); enter(name); } };
+      const first = document.createElement("td"); first.append(btn);
+      const s = document.createElement("td"); s.className = "num"; s.textContent = fmt(size(v));
+      const k = document.createElement("td"); k.className = "kind"; k.textContent = isDir(v) ? "文件夹" : v[1];
+      tr.append(first, s, k); body.append(tr);
+    }
+    $("empty").hidden = names.length > 0;
+    $("summary").textContent = `ZIP · ${files(root)} 个文件 · ${fmt(size(root))}`;
+    $("count").textContent = picked.size ? `选中 ${picked.size} 项` : `${names.length} 项`;
+    $("back").disabled = path.length === 0;
+    $("delete").disabled = picked.size === 0;
+    $("extract").textContent = picked.size ? "解压所选" : "解压";
+    const crumb = $("crumb"); crumb.textContent = "";
+    ["项目资料", ...path].forEach((part, i, all) => {
+      if (i) crumb.append(" › ");
+      if (i === all.length - 1) crumb.append(part);
+      else { const b = document.createElement("button"); b.type = "button"; b.textContent = part; b.onclick = () => { path = path.slice(0, i); picked.clear(); draw(); }; crumb.append(b); }
+    });
+  }
+  $("back").onclick = () => { path.pop(); picked.clear(); draw(); };
+  $("reset").onclick = () => { root = make(); path = []; picked.clear(); draw(); toast("已还原成原来的压缩包"); };
+  $("extract").onclick = () => toast(picked.size ? `已把 ${picked.size} 项解压到“下载”` : "已解压到“项目资料”文件夹");
+  $("delete").onclick = () => { const dir = here(), n = picked.size; picked.forEach(k => delete dir[k]); picked.clear(); draw(); toast(`已删除 ${n} 项，压缩包已更新`); };
+  draw();
+})();
+</script>
+</body>
+</html>
