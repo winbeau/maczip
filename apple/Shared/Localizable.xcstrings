@@ -2693,6 +2693,22 @@
         }
       }
     },
+    "校验没有通过": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Archive Didn’t Pass the Check"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验没有通过"
+          }
+        }
+      }
+    },
     "校验通过": {
       "localizations": {
         "en": {
@@ -2865,6 +2881,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有换成：%@"
+          }
+        }
+      }
+    },
+    "没有解压成功": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t Extract"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有解压成功"
           }
         }
       }

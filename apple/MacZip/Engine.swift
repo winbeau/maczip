@@ -62,7 +62,10 @@ final class ArchiveSession: @unchecked Sendable {
 @MainActor
 enum Opener {
     /// 打开压缩包；需要密码时弹出输入框，用户取消就返回 nil。其他错误照常抛出。
-    static func open(url: URL, encoding: String? = nil, password: String? = nil, window: NSWindow?) async throws -> ArchiveSession? {
+    /// `asking` 在密码框弹出前后各调一次（真、假），让发起方知道这段时间是在等用户。
+    static func open(
+        url: URL, encoding: String? = nil, password: String? = nil, window: NSWindow?, asking: ((Bool) -> Void)? = nil
+    ) async throws -> ArchiveSession? {
         var password = password
         while true {
             do {
@@ -70,7 +73,10 @@ enum Opener {
                 return try await background { try ArchiveSession.open(url: url, password: p, encoding: encoding) }
             } catch let error as MzError where error.isPasswordProblem {
                 let wrong = password != nil
-                guard let entered = await Prompts.password(for: url.lastPathComponent, wrong: wrong, window: window) else { return nil }
+                asking?(true)
+                let entered = await Prompts.password(for: url.lastPathComponent, wrong: wrong, window: window)
+                asking?(false)
+                guard let entered else { return nil }
                 password = entered
             }
         }

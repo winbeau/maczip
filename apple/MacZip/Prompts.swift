@@ -28,15 +28,41 @@ enum Prompts {
         return field.stringValue
     }
 
-    /// 让用户输入一行文字。`selectStem` 为真时先只选中扩展名前面的部分，直接打字不会把扩展名冲掉。
-    static func chooseAdditions(for name: String) -> [URL] {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.prompt = String(localized: "添加")
-        panel.message = String(localized: "选择要加进“\(name)”的文件和文件夹")
+    // MARK: 文件选择框
+
+    /// 整个应用共用的那一个文件选择框。
+    ///
+    /// 新建一个选择框要零点几秒（系统要连上它的文件浏览服务），所以应用启动后先建好一个放着，
+    /// 之后每次只改改设置就拿来用，点按钮后可以马上出现。
+    private static var sharedPanel: NSOpenPanel?
+
+    /// 应用启动后空闲时调用一次，把选择框提前建好。
+    static func warmUp() {
+        if sharedPanel == nil { sharedPanel = NSOpenPanel() }
+    }
+
+    private static func choose(
+        files: Bool, folders: Bool, multiple: Bool, prompt: String, message: String,
+        canCreateFolders: Bool = false, startingAt: URL? = nil, types: [UTType] = []
+    ) -> [URL] {
+        let panel = sharedPanel ?? NSOpenPanel()
+        sharedPanel = panel
+        panel.canChooseFiles = files
+        panel.canChooseDirectories = folders
+        panel.allowsMultipleSelection = multiple
+        panel.canCreateDirectories = canCreateFolders
+        panel.allowedContentTypes = types
+        panel.prompt = prompt
+        panel.message = message
+        if let startingAt { panel.directoryURL = startingAt }
+        // 不要弹出时的缩放动画，点了就出现
+        panel.animationBehavior = .none
         return panel.runModal() == .OK ? panel.urls : []
+    }
+
+    static func chooseAdditions(for name: String) -> [URL] {
+        choose(files: true, folders: true, multiple: true, prompt: String(localized: "添加"),
+               message: String(localized: "选择要加进“\(name)”的文件和文件夹"))
     }
 
     static func message(_ title: String, _ text: String, style: NSAlert.Style = .warning, window: NSWindow?) async {
@@ -65,34 +91,21 @@ enum Prompts {
     }
 
     static func chooseFolder(title: String, startingAt: URL?) -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = String(localized: "选择")
-        panel.message = title
-        panel.directoryURL = startingAt
-        return panel.runModal() == .OK ? panel.url : nil
+        choose(files: false, folders: true, multiple: false, prompt: String(localized: "选择"), message: title,
+               canCreateFolders: true, startingAt: startingAt).first
     }
 
     static func chooseArchives() -> [URL] {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.prompt = String(localized: "打开")
-        panel.message = String(localized: "选择要打开的压缩包")
-        return panel.runModal() == .OK ? panel.urls : []
+        choose(files: true, folders: false, multiple: true, prompt: String(localized: "打开"),
+               message: String(localized: "选择要打开的压缩包"))
     }
 
     static func chooseInputs() -> [URL] {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.prompt = String(localized: "压缩")
-        panel.message = String(localized: "选择要压缩的文件和文件夹")
-        return panel.runModal() == .OK ? panel.urls : []
+        choose(files: true, folders: true, multiple: true, prompt: String(localized: "压缩"),
+               message: String(localized: "选择要压缩的文件和文件夹"))
+    }
+
+    static func chooseImage(prompt: String, message: String) -> URL? {
+        choose(files: true, folders: false, multiple: false, prompt: prompt, message: message, types: [.image]).first
     }
 }

@@ -249,12 +249,7 @@ extension SettingsView {
     }
 
     private func importIcon() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = false
-        panel.prompt = String(localized: "用作图标")
-        panel.message = String(localized: "选一张方形的图片")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = Prompts.chooseImage(prompt: String(localized: "用作图标"), message: String(localized: "选一张方形的图片")) else { return }
         do {
             try DocIcons.importCustom(from: url)
         } catch {

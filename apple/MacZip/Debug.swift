@@ -35,6 +35,14 @@ enum Debug {
             Task { exit(await pasteTest(URL(fileURLWithPath: args[i + 2]), folder: folder) ? 0 : 1) }
             return true
         }
+        if let i = args.firstIndex(of: "--uitest"), args.count > i + 3, args[i + 1] == "locked" {
+            Task { exit(await lockedTest(URL(fileURLWithPath: args[i + 2]), dest: URL(fileURLWithPath: args[i + 3])) ? 0 : 1) }
+            return true
+        }
+        if let i = args.firstIndex(of: "--uitest"), args.count > i + 1, args[i + 1] == "panel" {
+            Task { exit(await panelTest(warm: args.contains("--warm")) ? 0 : 1) }
+            return true
+        }
         if let i = args.firstIndex(of: "--uitest"), args.count > i + 4, args[i + 1] == "rename" {
             Task { exit(await renameTest(URL(fileURLWithPath: args[i + 2]), path: args[i + 3], to: args[i + 4]) ? 0 : 1) }
             return true
@@ -212,6 +220,63 @@ enum Debug {
         return (view as? T).map { [$0] } ?? [] + view.subviews.flatMap { views(type, in: $0) }
     }
 
+    /// 像从访达右键那样解压一个加密的压缩包：应该只出现密码框，任务窗口不跟着弹出来。
+    private static func lockedTest(_ url: URL, dest: URL) async -> Bool {
+        var seen: [String] = []
+        // 密码框弹出 1.5 秒后看一眼屏幕上有哪些窗口，然后按“取消”
+        var since: Date?
+        let watcher = Timer(timeInterval: 0.2, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard let modal = NSApp.modalWindow else { return }
+                if since == nil { since = Date() }
+                guard Date().timeIntervalSince(since!) > 1.5 else { return }
+                seen = NSApp.windows.filter(\.isVisible).map { $0 === modal ? "密码框" : "窗口“\($0.title)”（\($0.className)）" }
+                timer.invalidate()
+                NSApp.abortModal()
+            }
+        }
+        RunLoop.main.add(watcher, forMode: .common)
+        let result = await Operations.extract(url: url, spec: .init(dest: dest, reveal: false), window: nil)
+        watcher.invalidate()
+        // 任务一清空、又没有窗口开着，应用会自己退出，所以结果要马上打印
+        print("等密码时屏幕上有：\(seen)")
+        print("取消后：解压结果 \(result == nil ? "无" : "有")，还开着的窗口 \(NSApp.windows.filter(\.isVisible).map(\.title))")
+        return seen == ["密码框"]
+    }
+
+    /// 量一下从点“打开压缩包…”到文件选择框出现要多久。
+    private static func panelTest(warm: Bool) async -> Bool {
+        HomeWindow.shared.show()
+        NSApp.activate(ignoringOtherApps: true)
+        // 正常启动时选择框会提前建好；这里照做一遍再量（不带 --warm 则量没有提前建的情况）
+        if warm {
+            let began = CFAbsoluteTimeGetCurrent()
+            Prompts.warmUp()
+            print(String(format: "提前建选择框用了 %.0f 毫秒", (CFAbsoluteTimeGetCurrent() - began) * 1000))
+        }
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        func ms(_ from: CFAbsoluteTime) -> String { String(format: "%.0f 毫秒", (CFAbsoluteTimeGetCurrent() - from) * 1000) }
+        for round in 1...3 {
+            let start = CFAbsoluteTimeGetCurrent()
+            var shown: String?
+            // 选择框一出现在屏幕上就记下时间并关掉它
+            let watcher = Timer(timeInterval: 0.005, repeats: true) { timer in
+                MainActor.assumeIsolated {
+                    guard let panel = NSApp.modalWindow, panel.isVisible, panel.occlusionState.contains(.visible) || panel.alphaValue > 0 else { return }
+                    shown = ms(start)
+                    timer.invalidate()
+                    NSApp.abortModal()
+                }
+            }
+            RunLoop.main.add(watcher, forMode: .common)
+            _ = Prompts.chooseArchives()
+            watcher.invalidate()
+            print("第 \(round) 次：点下去到选择框出现 \(shown ?? "?")，到关闭共 \(ms(start))")
+            try? await Task.sleep(nanoseconds: 600_000_000)
+        }
+        return true
+    }
+
     private static func renameTest(_ url: URL, path: String, to newName: String) async -> Bool {
         var parts = path.components(separatedBy: "/").filter { !$0.isEmpty }
         guard let name = parts.popLast() else { return false }
@@ -277,7 +342,7 @@ let action = #selector(AppDelegate.renameSelected)
         if let sheet = model.window?.attachedSheet {
             // 没改成：应该只有压缩包窗口上的这一个提示，任务窗口不出现
             let texts = views(NSTextField.self, in: sheet.contentView).map(\.stringValue).filter { !$0.isEmpty }
-            let others = NSApp.windows.filter { $0.isVisible && $0 !== model.window && $0 !== sheet }.map(\.title)
+            let others = NSApp.windows.filter { $0.isVisible && $0 !== model.window && $0 !== sheet && $0.styleMask.contains(.titled) }.map { "\($0.title)（\($0.className)）" }
             print("提示框：\(texts)")
             print("任务列表里的条数：\(JobCenter.shared.jobs.count)；其他可见窗口：\(others)")
             views(NSButton.self, in: sheet.contentView).first { $0.keyEquivalent == "\r" }?.performClick(nil)

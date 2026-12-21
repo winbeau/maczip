@@ -22,6 +22,13 @@ final class Job: ObservableObject, Identifiable {
     @Published var outputs: [URL] = []
     /// 小任务不弹任务窗口（预览、拖出单个文件）
     let quiet: Bool
+    /// 正在等用户回答（比如输密码）。这段时间不弹任务窗口，免得和提问的对话框叠在一起；
+    /// 用户答完以后任务要是还得跑一阵，再照常弹。
+    var waitingForUser = false {
+        didSet {
+            if oldValue, !waitingForUser { JobCenter.shared.showIfSlow(self) }
+        }
+    }
 
     init(kind: Kind, title: String, quiet: Bool = false, token: CancelToken = CancelToken()) {
         self.token = token
@@ -144,9 +151,13 @@ final class JobCenter: ObservableObject {
     func add(_ job: Job) {
         jobs.insert(job, at: 0)
         updateDock()
-        // 很快就结束的任务不弹窗，免得一闪而过
+        showIfSlow(job)
+    }
+
+    /// 任务窗口只在任务确实要跑一阵时才弹：很快结束的不弹（免得一闪而过），在等用户回答的也不弹。
+    func showIfSlow(_ job: Job) {
         DispatchQueue.main.asyncAfter(deadline: .now() + (job.quiet ? 1.0 : 0.4)) {
-            if job.isRunning { TasksWindow.shared.show() }
+            if job.isRunning, !job.waitingForUser { TasksWindow.shared.show() }
         }
     }
 
@@ -194,8 +205,30 @@ final class JobCenter: ObservableObject {
 }
 
 /// 解压、压缩、校验的完整流程：建任务、跑引擎、要密码、收尾。
+///
+/// 一件事只用一个窗口告诉用户：
+/// - 进度：任务要跑一阵时才弹任务窗口；
+/// - 提问（密码）：只有密码框，任务窗口不跟着弹；
+/// - 失败：从某个窗口发起的，在那个窗口上弹一个提示，任务窗口里不留；
+///   没有窗口的（访达右键发起的）才留在任务窗口里。
 @MainActor
 enum Operations {
+    private static func askPassword(_ job: Job, for name: String, wrong: Bool, window: NSWindow?) async -> String? {
+        job.waitingForUser = true
+        let entered = await Prompts.password(for: name, wrong: wrong, window: window)
+        job.waitingForUser = false
+        return entered
+    }
+
+    private static func fail(_ job: Job, _ reason: String, title: String, window: NSWindow?) async {
+        if let window, window.isVisible {
+            job.finishQuietly(.failed(reason))
+            await Prompts.message(title, reason, window: window)
+        } else {
+            job.finish(.failed(reason))
+        }
+    }
+
     struct ExtractSpec {
         var indices: [UInt64]?
         var stripPrefix = ""
@@ -216,7 +249,7 @@ enum Operations {
             var session = existing
             if session == nil {
                 job.current = String(localized: "正在读取目录…")
-                session = try await Opener.open(url: url, window: window)
+                session = try await Opener.open(url: url, window: window) { job.waitingForUser = $0 }
             }
             guard let session else {
                 job.finish(.cancelled)
@@ -247,7 +280,7 @@ enum Operations {
                     }
                     return result
                 } catch let error as MzError where error.isPasswordProblem {
-                    guard let entered = await Prompts.password(for: url.lastPathComponent, wrong: askedBefore, window: window) else {
+                    guard let entered = await askPassword(job, for: url.lastPathComponent, wrong: askedBefore, window: window) else {
                         job.finish(.cancelled)
                         return nil
                     }
@@ -258,7 +291,7 @@ enum Operations {
         } catch MzError.Cancelled {
             job.finish(.cancelled)
         } catch {
-            job.finish(.failed(describe(error)))
+            await fail(job, describe(error), title: String(localized: "没有解压成功"), window: window)
         }
         return nil
     }
@@ -329,11 +362,12 @@ enum Operations {
                     if let pending { try session.reopen(password: pending) }
                     return try session.archive.test(listener: listener, cancel: token)
                 }
-                job.finish(.done(String(localized: "\(count) 个文件校验通过")))
+                // 结果用提示框说，任务窗口里就不再留一条了
+                job.finishQuietly(.done(String(localized: "\(count) 个文件校验通过")))
                 await Prompts.message(String(localized: "校验通过"), String(localized: "“\(name)”里的 \(count) 个文件都完好。"), style: .informational, window: window)
                 return
             } catch let error as MzError where error.isPasswordProblem {
-                guard let entered = await Prompts.password(for: name, wrong: askedBefore, window: window) else {
+                guard let entered = await askPassword(job, for: name, wrong: askedBefore, window: window) else {
                     job.finish(.cancelled)
                     return
                 }
@@ -343,7 +377,7 @@ enum Operations {
                 job.finish(.cancelled)
                 return
             } catch {
-                job.finish(.failed(describe(error)))
+                await fail(job, describe(error), title: String(localized: "校验没有通过"), window: window)
                 return
             }
         }
@@ -372,7 +406,7 @@ enum Operations {
                 return true
             } catch let error as MzError where error.isPasswordProblem {
                 // 7z 要把内容重新打包，加密的 zip 要用同一个密码加密新文件，这两种情况需要密码
-                guard let entered = await Prompts.password(for: name, wrong: askedBefore, window: window) else {
+                guard let entered = await askPassword(job, for: name, wrong: askedBefore, window: window) else {
                     job.finish(.cancelled)
                     return false
                 }
@@ -382,14 +416,7 @@ enum Operations {
                 job.finish(.cancelled)
                 return false
             } catch {
-                let reason = describe(error)
-                // 改压缩包没成功要让用户马上知道：在压缩包窗口上弹一个提示就够了，不再另外打开任务窗口
-                if window != nil {
-                    job.finishQuietly(.failed(reason))
-                    await Prompts.message(String(localized: "压缩包没有改动"), reason, window: window)
-                } else {
-                    job.finish(.failed(reason))
-                }
+                await fail(job, describe(error), title: String(localized: "压缩包没有改动"), window: window)
                 return false
             }
         }

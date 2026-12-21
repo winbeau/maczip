@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             HomeWindow.shared.show()
             NSApp.activate(ignoringOtherApps: true)
         }
+        // 窗口出来以后趁空闲把文件选择框建好，之后点“打开压缩包…”“压缩文件…”就不用等
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { Prompts.warmUp() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
