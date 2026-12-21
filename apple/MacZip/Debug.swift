@@ -86,12 +86,14 @@ enum Debug {
                 return false
             }
         case "docicons" where args.count >= 2:
-            // build：只把默认图标写进包里（构建脚本用）；apply <预设|custom>：和设置页点一下相同；
+            // build：只把默认图标写进包里（构建脚本用）；apply <预设|custom>：和设置页点一下相同；refresh：刷新访达里的图标；
             // import <图片>：导入并换上；sheet <目录>：把每套预设画成 PNG 方便检查
             do {
                 switch args[1] {
                 case "build":
                     try DocIcons.install(choice: DocIcons.defaultChoice, resign: false)
+                case "refresh":
+                    print("访达已重新打开：\(DocIcons.refreshFinder())")
                 case "apply" where args.count >= 3:
                     try DocIcons.install(choice: args[2], resign: true)
                     UserDefaults.standard.set(args[2], forKey: Prefs.Key.docIcon)

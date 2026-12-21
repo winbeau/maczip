@@ -397,4 +397,22 @@ enum DocIcons {
             }
         }
     }
+
+    /// 让访达立刻显示新图标，返回访达是否已重新打开。
+    ///
+    /// 系统把每种文件类型的图标存在当前用户的图标缓存库里。换默认应用、换图标文件都不会让它失效，
+    /// 只重新打开访达也没用（访达会从缓存库里拿回旧图）。要删掉缓存库、重启图标服务、再重新打开访达，
+    /// 三步缺一不可。缓存库只是缓存，删掉后系统会按需重建。
+    @discardableResult
+    static func refreshFinder() -> Bool {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard confstr(_CS_DARWIN_USER_CACHE_DIR, &buffer, buffer.count) > 0 else { return false }
+        let store = URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
+            .appendingPathComponent("com.apple.iconservices", isDirectory: true)
+        try? FileManager.default.removeItem(at: store)
+        _ = run("/usr/bin/killall", ["-KILL", "-u", NSUserName(), "iconservicesagent"])
+        let reopened = run("/usr/bin/killall", ["Finder"]).status == 0
+        Log.app.notice("已清掉图标缓存并重新打开访达：\(reopened, privacy: .public)")
+        return reopened
+    }
 }

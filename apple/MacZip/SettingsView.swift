@@ -83,13 +83,19 @@ struct SettingsView: View {
                     .help("选一张方形图片做压缩包的图标；不是方形的会居中裁成方形")
                 }
                 .padding(.vertical, 4)
-                if let iconMessage {
-                    Text(iconMessage).font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    if let iconMessage {
+                        Text(iconMessage).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("刷新访达里的图标") { refreshFinder() }
+                        .disabled(applyingIcon != nil)
+                        .help("清掉系统缓存的旧图标并重新打开访达。访达里的压缩包还显示别的软件的图标时用")
                 }
             } header: {
                 Text("压缩包图标")
             } footer: {
-                Text("压缩包在访达里显示的样子。系统会把文件图标缓存起来，换了以后一般要重启电脑，访达里才会全部换成新的。")
+                Text("压缩包在访达里显示的样子。访达会记住旧图标，换了图标或刚把 \(AppInfo.name) 设成默认打开方式后，要刷新一次才会显示。")
             }
             Section {
                 ForEach(handlers) { row in
@@ -183,11 +189,34 @@ extension SettingsView {
             do {
                 try await offMainThrowing { try DocIcons.install(choice: id, resign: true) }
                 docIcon = id
-                iconMessage = "已换成新图标。访达里的旧图标是系统缓存的，重启电脑后会全部更新。"
+                iconMessage = "已换成新图标。"
+                await offerFinderRefresh()
             } catch {
                 iconMessage = "没有换成：\(error.localizedDescription)"
             }
             applyingIcon = nil
+        }
+    }
+
+    /// 新图标要重新打开访达才看得到。访达重开会打断正在进行的拷贝，所以先问一句。
+    private func offerFinderRefresh() async {
+        let go = await Prompts.confirm(
+            "要现在重新打开访达吗？",
+            "访达重新打开后才会显示新图标。窗口会关掉再恢复；正在进行的拷贝或移动会中断。",
+            action: "重新打开访达", window: NSApp.keyWindow)
+        if go {
+            refreshFinder()
+        } else {
+            iconMessage = "已换成新图标。点“刷新访达里的图标”后访达才会显示。"
+        }
+    }
+
+    private func refreshFinder() {
+        guard applyingIcon == nil else { return }
+        iconMessage = "正在刷新…"
+        Task {
+            let done = await offMain { DocIcons.refreshFinder() }
+            iconMessage = done ? "访达已重新打开，图标已刷新。" : "没能重新打开访达，请重启电脑后再看。"
         }
     }
 
