@@ -24,4 +24,3 @@ chardetng.workspace = true
 unicode-normalization.workspace = true
 rars.workspace = true
 rayon.workspace = true
-thiserror.workspace = true

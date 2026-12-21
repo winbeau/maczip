@@ -8,7 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     /// 是不是因为要处理文件或访达的请求才启动的；是的话不显示主窗口，任务做完就退出
     private var launchedForWork = false
     private var finishedLaunching = false
-    private let recentMenu = NSMenu(title: "打开最近使用")
+    private let recentMenu = NSMenu(title: String(localized: "打开最近使用"))
 
     override init() {
         super.init()
@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         Prefs.registerDefaults()
+        syncEngineLanguage()
         NSApp.mainMenu = buildMenu()
     }
 
@@ -46,10 +47,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let running = JobCenter.shared.runningCount
         guard running > 0 else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "还有 \(running) 个任务正在进行"
-        alert.informativeText = "现在退出会中止这些任务，未完成的文件会被清理。"
-        alert.addButton(withTitle: "继续任务")
-        alert.addButton(withTitle: "中止并退出")
+        alert.messageText = String(localized: "还有 \(running) 个任务正在进行")
+        alert.informativeText = String(localized: "现在退出会中止这些任务，未完成的文件会被清理。")
+        alert.addButton(withTitle: String(localized: "继续任务"))
+        alert.addButton(withTitle: String(localized: "中止并退出"))
         if alert.runModal() == .alertFirstButtonReturn { return .terminateCancel }
         JobCenter.shared.cancelAll()
         return .terminateNow
@@ -140,12 +141,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return
         }
         // 链接可以由任何程序或网页发起，不是我们自己的访达扩展发来的就先问一下
-        let listing = urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n") + (urls.count > 5 ? "\n…等 \(urls.count) 项" : "")
+        let listing = urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n") + (urls.count > 5 ? String(localized: "\n…等 \(urls.count) 项") : "")
         Task {
             let go = await Prompts.confirm(
-                "另一个程序请求 MacZip 执行“\(request.summary)”",
-                "涉及的项目：\n\(listing)\n\n如果这不是你发起的，请点取消。",
-                action: "继续", window: nil, cautious: true
+                String(localized: "另一个程序请求 MacZip 执行“\(request.summary)”"),
+                String(localized: "涉及的项目：\n\(listing)\n\n如果这不是你发起的，请点取消。"),
+                action: String(localized: "继续"), window: nil, cautious: true
             )
             Log.app.notice("外部请求的确认结果：\(go)")
             if go { perform(request, urls) } else { quitIfNothingLeft() }
@@ -167,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case .extractChoose:
             NSApp.activate(ignoringOtherApps: true)
             guard let first = urls.first,
-                  let dest = Prompts.chooseFolder(title: "选择解压到哪里", startingAt: first.deletingLastPathComponent()) else {
+                  let dest = Prompts.chooseFolder(title: String(localized: "选择解压到哪里"), startingAt: first.deletingLastPathComponent()) else {
                 quitIfNothingLeft()
                 return
             }
@@ -216,6 +217,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc func revealArchive() { BrowserWindows.shared.front?.revealArchive() }
     @objc func goUp() { BrowserWindows.shared.front?.goUp() }
     @objc func deleteSelected() { BrowserWindows.shared.front?.deleteSelection() }
+    @objc func renameSelected() { BrowserWindows.shared.front?.renameSelection() }
+    @objc func addFiles() { BrowserWindows.shared.front?.chooseAndAdd() }
+
+    /// 编辑菜单的“粘贴”：焦点在输入框里时由输入框自己处理，轮不到这里；
+    /// 其余情况下，最前面是压缩包窗口就把访达里拷贝的文件粘贴进去。
+    @objc func paste(_ sender: Any?) { BrowserWindows.shared.front?.pasteFromClipboard() }
 
     @objc private func openRecent(_ sender: NSMenuItem) {
         if let url = sender.representedObject as? URL { handleOpen([url]) }
@@ -237,6 +244,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return ready && !(front?.selection.isEmpty ?? true)
         case #selector(deleteSelected):
             return ready && (front?.canDelete ?? false) && !(front?.selection.isEmpty ?? true) && !(front?.busy ?? false)
+        case #selector(renameSelected):
+            return (front?.canEdit ?? false) && front?.selection.count == 1
+        case #selector(addFiles):
+            return front?.canEdit ?? false
+        case #selector(paste(_:)):
+            return (front?.canEdit ?? false) && !BrowserModel.clipboardFiles().isEmpty
         case #selector(goUp):
             return ready && !(front?.location.isEmpty ?? true)
         default:
@@ -258,7 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             menu.addItem(item)
         }
         if !urls.isEmpty { menu.addItem(.separator()) }
-        let clear = NSMenuItem(title: "清除菜单", action: urls.isEmpty ? nil : #selector(clearRecents), keyEquivalent: "")
+        let clear = NSMenuItem(title: String(localized: "清除菜单"), action: urls.isEmpty ? nil : #selector(clearRecents), keyEquivalent: "")
         clear.target = self
         menu.addItem(clear)
     }
@@ -268,13 +281,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func buildMenu() -> NSMenu {
         let main = NSMenu()
 
-        func add(_ menu: NSMenu, _ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        func add(_ menu: NSMenu, _ title: LocalizedStringResource, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) {
+            let item = NSMenuItem(title: String(localized: title), action: action, keyEquivalent: key)
             item.keyEquivalentModifierMask = modifiers
             item.target = target
             menu.addItem(item)
         }
-        func submenu(_ title: String, _ build: (NSMenu) -> Void) -> NSMenu {
+        func submenu(_ name: LocalizedStringResource, _ build: (NSMenu) -> Void) -> NSMenu {
+            let title = String(localized: name)
             let menu = NSMenu(title: title)
             build(menu)
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -283,13 +297,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return menu
         }
 
-        _ = submenu(AppInfo.name) { m in
+        _ = submenu("\(AppInfo.name)") { m in
             add(m, "关于 \(AppInfo.name)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
             m.addItem(.separator())
             add(m, "设置…", #selector(showSettings), ",", target: self)
             m.addItem(.separator())
-            let services = NSMenu(title: "服务")
-            let servicesItem = NSMenuItem(title: "服务", action: nil, keyEquivalent: "")
+            let services = NSMenu(title: String(localized: "服务"))
+            let servicesItem = NSMenuItem(title: String(localized: "服务"), action: nil, keyEquivalent: "")
             servicesItem.submenu = services
             m.addItem(servicesItem)
             NSApp.servicesMenu = services
@@ -325,6 +339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             add(m, "解压全部到…", #selector(extractAllTo), "e", [.command, .option], target: self)
             add(m, "解压所选到…", #selector(extractSelected), "e", [.command, .shift], target: self)
             m.addItem(.separator())
+            add(m, "添加文件…", #selector(addFiles), "a", [.command, .shift], target: self)
+            add(m, "重命名", #selector(renameSelected), String(UnicodeScalar(NSF2FunctionKey)!), [], target: self)
             add(m, "从压缩包中删除…", #selector(deleteSelected), String(UnicodeScalar(NSBackspaceCharacter)!), target: self)
             m.addItem(.separator())
             add(m, "快速查看", #selector(quickLook), "y", target: self)

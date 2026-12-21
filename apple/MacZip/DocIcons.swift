@@ -30,9 +30,9 @@ enum DocIcons {
     }
 
     static let presets: [Preset] = [
-        .init(id: "ocean", title: "海蓝"), .init(id: "graphite", title: "石墨"), .init(id: "kraft", title: "牛皮纸"),
-        .init(id: "sunset", title: "日落"), .init(id: "mint", title: "薄荷"), .init(id: "lavender", title: "薰衣草"),
-        .init(id: "cute", title: "小纸箱"),
+        .init(id: "ocean", title: String(localized: "海蓝")), .init(id: "graphite", title: String(localized: "石墨")), .init(id: "kraft", title: String(localized: "牛皮纸")),
+        .init(id: "sunset", title: String(localized: "日落")), .init(id: "mint", title: String(localized: "薄荷")), .init(id: "lavender", title: String(localized: "薰衣草")),
+        .init(id: "cute", title: String(localized: "小纸箱")),
     ]
 
     static let defaultChoice = "ocean"
@@ -72,11 +72,11 @@ enum DocIcons {
 
     /// 把用户选的图片居中裁成正方形存下来，作为自定义底图。
     static func importCustom(from url: URL) throws {
-        guard let image = loadImage(url) else { throw Failure(message: "这个文件不是能读取的图片。") }
+        guard let image = loadImage(url) else { throw Failure(message: String(localized: "这个文件不是能读取的图片。")) }
         let side = min(image.width, image.height)
-        guard side >= 64 else { throw Failure(message: "图片太小了，边长至少要 64 像素。") }
+        guard side >= 64 else { throw Failure(message: String(localized: "图片太小了，边长至少要 64 像素。")) }
         let crop = CGRect(x: (image.width - side) / 2, y: (image.height - side) / 2, width: side, height: side)
-        guard let square = image.cropping(to: crop) else { throw Failure(message: "裁剪图片失败。") }
+        guard let square = image.cropping(to: crop) else { throw Failure(message: String(localized: "裁剪图片失败。")) }
         let dest = customImageURL
         try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
         try writePNG(square, to: dest)
@@ -220,10 +220,10 @@ enum DocIcons {
 
     private static func writePNG(_ image: CGImage, to url: URL) throws {
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw Failure(message: "写不了图片文件：\(url.lastPathComponent)")
+            throw Failure(message: String(localized: "写不了图片文件：\(url.lastPathComponent)"))
         }
         CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else { throw Failure(message: "写不了图片文件：\(url.lastPathComponent)") }
+        guard CGImageDestinationFinalize(dest) else { throw Failure(message: String(localized: "写不了图片文件：\(url.lastPathComponent)")) }
     }
 
     /// 设置页里用的预览图（ZIP 那一张）。
@@ -259,18 +259,18 @@ enum DocIcons {
     /// 用一张底图生成全部格式的 icns，放进 `dir`。
     static func render(art: CGImage, into dir: URL) throws {
         for kind in kinds {
-            guard let full = compose(art: art, label: kind.label) else { throw Failure(message: "绘制图标失败。") }
+            guard let full = compose(art: art, label: kind.label) else { throw Failure(message: String(localized: "绘制图标失败。")) }
             let iconset = dir.appendingPathComponent("\(kind.file).iconset", isDirectory: true)
             try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
             var cache: [Int: CGImage] = [:]
             for (name, side) in iconsetSizes {
                 if cache[side] == nil { cache[side] = scaled(full, to: side) }
-                guard let image = cache[side] else { throw Failure(message: "绘制图标失败。") }
+                guard let image = cache[side] else { throw Failure(message: String(localized: "绘制图标失败。")) }
                 try writePNG(image, to: iconset.appendingPathComponent("\(name).png"))
             }
             let icns = dir.appendingPathComponent("\(kind.file).icns")
             let made = run("/usr/bin/iconutil", ["-c", "icns", "-o", icns.path, iconset.path])
-            guard made.status == 0 else { throw Failure(message: "生成图标文件失败：\(made.output)") }
+            guard made.status == 0 else { throw Failure(message: String(localized: "生成图标文件失败：\(made.output)")) }
             try? FileManager.default.removeItem(at: iconset)
         }
     }
@@ -308,17 +308,17 @@ enum DocIcons {
     /// 系统的图标缓存是按图标文件的路径记的，所以每次都给图标文件起带新批次号的名字，并把两处引用一起改掉。
     static func install(choice: String, resign: Bool) throws {
         guard let artURL = artURL(for: choice), let art = loadImage(artURL) else {
-            throw Failure(message: "找不到这套图标的底图。")
+            throw Failure(message: String(localized: "找不到这套图标的底图。"))
         }
         let bundle = Bundle.main.bundleURL
-        guard let resources = Bundle.main.resourceURL, let tagURL else { throw Failure(message: "找不到应用包的资源目录。") }
+        guard let resources = Bundle.main.resourceURL, let tagURL else { throw Failure(message: String(localized: "找不到应用包的资源目录。")) }
         let plistURL = bundle.appendingPathComponent("Contents/Info.plist")
         let fm = FileManager.default
         guard fm.isWritableFile(atPath: resources.path), fm.isWritableFile(atPath: plistURL.path) else {
-            throw Failure(message: "应用所在的位置不可写，换不了图标。请把 \(AppInfo.name) 放在“应用程序”文件夹里再试。")
+            throw Failure(message: String(localized: "应用所在的位置不可写，换不了图标。请把 \(AppInfo.name) 放在“应用程序”文件夹里再试。"))
         }
         if resign, !isAdHocSigned(bundle) {
-            throw Failure(message: "这个版本是用开发者证书签名的，改动应用包会让签名失效，所以不能在这里换图标。")
+            throw Failure(message: String(localized: "这个版本是用开发者证书签名的，改动应用包会让签名失效，所以不能在这里换图标。"))
         }
         let work = fm.temporaryDirectory.appendingPathComponent("maczip-icons-\(UUID().uuidString)", isDirectory: true)
         let backup = work.appendingPathComponent("backup", isDirectory: true)
@@ -331,7 +331,7 @@ enum DocIcons {
         let plistData = try Data(contentsOf: plistURL)
         guard var info = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
               var types = info["CFBundleDocumentTypes"] as? [[String: Any]] else {
-            throw Failure(message: "读不了应用包里的 Info.plist。")
+            throw Failure(message: String(localized: "读不了应用包里的 Info.plist。"))
         }
         for index in types.indices {
             guard let name = types[index]["CFBundleTypeIconFile"] as? String, let kind = kind(forIconName: name) else { continue }
@@ -378,7 +378,7 @@ enum DocIcons {
             }
             try? plistData.write(to: plistURL, options: .atomic)
             run("/usr/bin/codesign", sign)
-            throw Failure(message: "重新签名失败，图标没有更换：\(signed.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+            throw Failure(message: String(localized: "重新签名失败，图标没有更换：\(signed.output.trimmingCharacters(in: .whitespacesAndNewlines))"))
         }
         // 让系统重新读这个应用登记的图标
         try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: bundle.path)

@@ -41,7 +41,7 @@ final class Job: ObservableObject, Identifiable {
         case .extract: return "arrow.down.doc.fill"
         case .compress: return "doc.zipper"
         case .test: return "checkmark.shield.fill"
-        case .edit: return "trash.fill"
+        case .edit: return "square.and.pencil"
         }
     }
 
@@ -50,13 +50,13 @@ final class Job: ObservableObject, Identifiable {
         switch state {
         case .done(let text): return text
         case .failed(let text): return text
-        case .cancelled: return "已取消"
+        case .cancelled: return String(localized: "已取消")
         case .running:
-            guard total > 0 else { return current.isEmpty ? "正在准备…" : current }
+            guard total > 0 else { return current.isEmpty ? String(localized: "正在准备…") : current }
             var text = "\(Fmt.size(done)) / \(Fmt.size(total))"
             let elapsed = Date().timeIntervalSince(started)
             if let f = fraction, f > 0.03, f < 1, elapsed > 2 {
-                text += " · 剩余约 \(Fmt.duration(elapsed * (1 - f) / f))"
+                text += String(localized: " · 剩余约 \(Fmt.duration(elapsed * (1 - f) / f))")
             }
             return text
         }
@@ -70,6 +70,13 @@ final class Job: ObservableObject, Identifiable {
         guard isRunning else { return }
         self.state = state
         JobCenter.shared.finished(self)
+    }
+
+    /// 结束，并且不在任务窗口里留下这一条：结果已经用别的方式告诉用户了（比如窗口上的提示框）。
+    func finishQuietly(_ state: State) {
+        guard isRunning else { return }
+        self.state = state
+        JobCenter.shared.finishedQuietly(self)
     }
 }
 
@@ -157,6 +164,11 @@ final class JobCenter: ObservableObject {
         }
     }
 
+    func finishedQuietly(_ job: Job) {
+        updateDock()
+        remove(job)
+    }
+
     func remove(_ job: Job) {
         guard !job.isRunning else { return }
         jobs.removeAll { $0 === job }
@@ -198,12 +210,12 @@ enum Operations {
     /// 解压。`session` 为空时先打开压缩包。成功返回结果，取消或失败返回 nil（失败信息显示在任务行上）。
     @discardableResult
     static func extract(url: URL, session existing: ArchiveSession? = nil, spec: ExtractSpec, window: NSWindow?) async -> ExtractResult? {
-        let job = Job(kind: .extract, title: spec.title ?? "解压“\(url.lastPathComponent)”", quiet: spec.quiet)
+        let job = Job(kind: .extract, title: spec.title ?? String(localized: "解压“\(url.lastPathComponent)”"), quiet: spec.quiet)
         JobCenter.shared.add(job)
         do {
             var session = existing
             if session == nil {
-                job.current = "正在读取目录…"
+                job.current = String(localized: "正在读取目录…")
                 session = try await Opener.open(url: url, window: window)
             }
             guard let session else {
@@ -224,8 +236,8 @@ enum Operations {
                         return try session.archive.extract(indices: indices, request: request, listener: listener, cancel: token)
                     }
                     job.outputs = result.outputs.map { URL(fileURLWithPath: $0) }
-                    var text = "已解压 \(result.files) 个文件，共 \(Fmt.size(result.bytes))"
-                    if !result.skipped.isEmpty { text += "，跳过 \(result.skipped.count) 项" }
+                    var text = String(localized: "已解压 \(result.files) 个文件，共 \(Fmt.size(result.bytes))")
+                    if !result.skipped.isEmpty { text += String(localized: "，跳过 \(result.skipped.count) 项") }
                     job.finish(.done(text))
                     if spec.reveal, Prefs.revealAfterExtract, !job.outputs.isEmpty {
                         NSWorkspace.shared.activateFileViewerSelecting(job.outputs)
@@ -265,7 +277,7 @@ enum Operations {
     @discardableResult
     static func compress(_ spec: CompressSpec) async -> [URL]? {
         let dest = URL(fileURLWithPath: uniquePath(path: spec.dest.path))
-        let job = Job(kind: .compress, title: "压缩为“\(dest.lastPathComponent)”")
+        let job = Job(kind: .compress, title: String(localized: "压缩为“\(dest.lastPathComponent)”"))
         JobCenter.shared.add(job)
         let request = CreateRequest(
             dest: dest.path,
@@ -287,7 +299,7 @@ enum Operations {
             for u in urls {
                 size += UInt64((try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             }
-            let text = urls.count > 1 ? "已生成 \(urls.count) 个分卷，共 \(Fmt.size(size))" : "已完成，\(Fmt.size(size))"
+            let text = urls.count > 1 ? String(localized: "已生成 \(urls.count) 个分卷，共 \(Fmt.size(size))") : String(localized: "已完成，\(Fmt.size(size))")
             job.finish(.done(text))
             if spec.reveal, Prefs.revealAfterCompress, !urls.isEmpty {
                 NSWorkspace.shared.activateFileViewerSelecting(Array(urls.prefix(1)))
@@ -304,7 +316,7 @@ enum Operations {
     /// 完整校验一遍压缩包，结果用对话框告诉用户。
     static func test(session: ArchiveSession, window: NSWindow?) async {
         let name = session.url.lastPathComponent
-        let job = Job(kind: .test, title: "校验“\(name)”")
+        let job = Job(kind: .test, title: String(localized: "校验“\(name)”"))
         JobCenter.shared.add(job)
         let listener = JobListener(job)
         let token = job.token
@@ -317,8 +329,8 @@ enum Operations {
                     if let pending { try session.reopen(password: pending) }
                     return try session.archive.test(listener: listener, cancel: token)
                 }
-                job.finish(.done("\(count) 个文件校验通过"))
-                await Prompts.message("校验通过", "“\(name)”里的 \(count) 个文件都完好。", style: .informational, window: window)
+                job.finish(.done(String(localized: "\(count) 个文件校验通过")))
+                await Prompts.message(String(localized: "校验通过"), String(localized: "“\(name)”里的 \(count) 个文件都完好。"), style: .informational, window: window)
                 return
             } catch let error as MzError where error.isPasswordProblem {
                 guard let entered = await Prompts.password(for: name, wrong: askedBefore, window: window) else {
@@ -337,10 +349,13 @@ enum Operations {
         }
     }
 
-    /// 从压缩包里删除条目并更新压缩包文件。成功返回 true；之后要重新打开压缩包。
-    static func delete(session: ArchiveSession, indices: [UInt64], count: Int, window: NSWindow?) async -> Bool {
+    /// 修改压缩包（删除、改名、添加）并更新压缩包文件。成功返回 true；之后要重新打开压缩包。
+    private static func edit(
+        session: ArchiveSession, title: String, done: String, window: NSWindow?,
+        _ work: @escaping (Archive, JobListener, CancelToken) throws -> Void
+    ) async -> Bool {
         let name = session.url.lastPathComponent
-        let job = Job(kind: .edit, title: "从“\(name)”删除 \(count) 项")
+        let job = Job(kind: .edit, title: title)
         JobCenter.shared.add(job)
         let listener = JobListener(job)
         let token = job.token
@@ -351,12 +366,12 @@ enum Operations {
                 let pending = retryPassword
                 try await background {
                     if let pending { try session.reopen(password: pending) }
-                    try session.archive.deleteEntries(indices: indices, listener: listener, cancel: token)
+                    try work(session.archive, listener, token)
                 }
-                job.finish(.done("已删除 \(count) 项，压缩包已更新"))
+                job.finish(.done(done))
                 return true
             } catch let error as MzError where error.isPasswordProblem {
-                // 7z 要把留下的内容重新打包，加密的包需要密码
+                // 7z 要把内容重新打包，加密的 zip 要用同一个密码加密新文件，这两种情况需要密码
                 guard let entered = await Prompts.password(for: name, wrong: askedBefore, window: window) else {
                     job.finish(.cancelled)
                     return false
@@ -367,15 +382,61 @@ enum Operations {
                 job.finish(.cancelled)
                 return false
             } catch {
-                job.finish(.failed(describe(error)))
+                let reason = describe(error)
+                // 改压缩包没成功要让用户马上知道：在压缩包窗口上弹一个提示就够了，不再另外打开任务窗口
+                if window != nil {
+                    job.finishQuietly(.failed(reason))
+                    await Prompts.message(String(localized: "压缩包没有改动"), reason, window: window)
+                } else {
+                    job.finish(.failed(reason))
+                }
                 return false
             }
         }
     }
 
+    /// 从压缩包里删除条目。
+    static func delete(session: ArchiveSession, indices: [UInt64], count: Int, window: NSWindow?) async -> Bool {
+        let name = session.url.lastPathComponent
+        return await edit(
+            session: session,
+            title: String(localized: "从“\(name)”删除 \(count) 项"),
+            done: String(localized: "已删除 \(count) 项，压缩包已更新"),
+            window: window
+        ) { archive, listener, token in
+            try archive.deleteEntries(indices: indices, listener: listener, cancel: token)
+        }
+    }
+
+    /// 给压缩包里的文件或文件夹改名。
+    static func rename(session: ArchiveSession, path: String, from old: String, to new: String, window: NSWindow?) async -> Bool {
+        await edit(
+            session: session,
+            title: String(localized: "把“\(old)”改名为“\(new)”"),
+            done: String(localized: "已改名为“\(new)”，压缩包已更新"),
+            window: window
+        ) { archive, listener, token in
+            try archive.renameEntry(path: path, newName: new, listener: listener, cancel: token)
+        }
+    }
+
+    /// 把磁盘上的文件和文件夹加进压缩包里的 `folder`（空串是最外层）。
+    static func add(session: ArchiveSession, urls: [URL], into folder: String, window: NSWindow?) async -> Bool {
+        let name = session.url.lastPathComponent
+        let count = urls.count
+        return await edit(
+            session: session,
+            title: String(localized: "往“\(name)”添加 \(count) 项"),
+            done: String(localized: "已添加 \(count) 项，压缩包已更新"),
+            window: window
+        ) { archive, listener, token in
+            try archive.addFiles(paths: urls.map(\.path), destDir: folder, listener: listener, cancel: token)
+        }
+    }
+
     /// 压缩包默认叫什么：单个项目用它自己的名字，多个项目叫「归档」。
     static func defaultArchiveName(for inputs: [URL]) -> String {
-        guard inputs.count == 1, let only = inputs.first else { return "归档" }
+        guard inputs.count == 1, let only = inputs.first else { return String(localized: "归档") }
         let isDir = (try? only.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let stem = isDir ? only.lastPathComponent : only.deletingPathExtension().lastPathComponent
         return stem.isEmpty ? only.lastPathComponent : stem
@@ -385,7 +446,7 @@ enum Operations {
     static func destination(for url: URL, forceAsk: Bool = false) -> URL? {
         let beside = url.deletingLastPathComponent()
         if forceAsk || Prefs.askDestination {
-            return Prompts.chooseFolder(title: "选择“\(url.lastPathComponent)”解压到哪里", startingAt: beside)
+            return Prompts.chooseFolder(title: String(localized: "选择“\(url.lastPathComponent)”解压到哪里"), startingAt: beside)
         }
         return beside
     }

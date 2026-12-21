@@ -4,5 +4,10 @@
 <dict>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
+	<!-- 只读主程序的偏好设置：用来知道用户在设置里选了哪种界面语言 -->
+	<key>com.apple.security.temporary-exception.shared-preference.read-only</key>
+	<array>
+		<string>app.maczip.MacZip</string>
+	</array>
 </dict>
 </plist>

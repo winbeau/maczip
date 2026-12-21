@@ -21,11 +21,11 @@ struct EntryTable: NSViewRepresentable {
         coordinator.table = table
 
         let specs: [(id: String, title: String, width: CGFloat, min: CGFloat, key: BrowserModel.SortKey)] = [
-            ("name", "名称", 340, 180, .name),
-            ("size", "大小", 90, 70, .size),
-            ("packed", "压缩后", 90, 70, .packed),
-            ("modified", "修改时间", 160, 110, .modified),
-            ("kind", "种类", 150, 90, .kind),
+            ("name", String(localized: "名称"), 340, 180, .name),
+            ("size", String(localized: "大小"), 90, 70, .size),
+            ("packed", String(localized: "压缩后"), 90, 70, .packed),
+            ("modified", String(localized: "修改时间"), 160, 110, .modified),
+            ("kind", String(localized: "种类"), 150, 90, .kind),
         ]
         for spec in specs {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.id))
@@ -50,11 +50,12 @@ struct EntryTable: NSViewRepresentable {
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.setDraggingSourceOperationMask([], forLocal: true)
+        table.registerForDraggedTypes([.fileURL])
         table.sortDescriptors = [NSSortDescriptor(key: BrowserModel.SortKey.name.rawValue, ascending: true)]
         let menu = NSMenu()
         menu.delegate = coordinator
         table.menu = menu
-        table.setAccessibilityLabel("压缩包内容")
+        table.setAccessibilityLabel(String(localized: "压缩包内容"))
 
         let scroll = NSScrollView()
         scroll.documentView = table
@@ -73,7 +74,7 @@ struct EntryTable: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate,
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSTextFieldDelegate,
         NSFilePromiseProviderDelegate, @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate
     {
         let model: BrowserModel
@@ -92,6 +93,8 @@ struct EntryTable: NSViewRepresentable {
 
         init(model: BrowserModel) {
             self.model = model
+            super.init()
+            model.beginInlineRename = { [weak self] in self?.beginRename() }
         }
 
         func sync() {
@@ -132,7 +135,7 @@ struct EntryTable: NSViewRepresentable {
                 label.stringValue = Fmt.time(node.mtime)
             default:
                 var text = Icons.kind(for: node)
-                if node.encrypted { text = "已加密 · " + text }
+                if node.encrypted { text = String(localized: "已加密 · ") + text }
                 label.stringValue = text
                 cell.toolTip = node.entry?.method
             }
@@ -191,6 +194,104 @@ struct EntryTable: NSViewRepresentable {
         private func selectedNodes() -> [Node] {
             guard let table else { return [] }
             return table.selectedRowIndexes.compactMap { $0 < rows.count ? rows[$0] : nil }
+        }
+
+        // MARK: 在行上改名
+
+        /// 正在改名的那一项和它的名字输入框
+        private var editing: (node: Node, field: NSTextField)?
+        private var cancelling = false
+        private static let nameColumn = NSUserInterfaceItemIdentifier("name")
+
+        /// 名字那一格里文字所占的范围（表格坐标）。点在这上面才算“点名字”。
+        func nameRect(row: Int) -> NSRect? {
+            guard let table, row >= 0, row < rows.count else { return nil }
+            let column = table.column(withIdentifier: Self.nameColumn)
+            guard column >= 0, let cell = table.view(atColumn: column, row: row, makeIfNecessary: false) as? NSTableCellView,
+                  let field = cell.textField else { return nil }
+            var rect = field.convert(field.bounds, to: table)
+            rect.size.width = min(rect.width, field.attributedStringValue.size().width + 6)
+            return rect
+        }
+
+        /// 把选中那一行的名字变成输入框。文件只预先选中扩展名前面的部分，和访达一样。
+        func beginRename() {
+            guard let table, model.canEdit, editing == nil, table.selectedRowIndexes.count == 1,
+                  let row = table.selectedRowIndexes.first, row < rows.count else { return }
+            let column = table.column(withIdentifier: Self.nameColumn)
+            table.scrollRowToVisible(row)
+            guard column >= 0, let cell = table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView,
+                  let field = cell.textField else { return }
+            let node = rows[row]
+            editing = (node, field)
+            field.delegate = self
+            field.isEditable = true
+            field.drawsBackground = true
+            field.backgroundColor = .textBackgroundColor
+            field.textColor = .textColor
+            field.lineBreakMode = .byClipping
+            field.cell?.isScrollable = true
+            guard table.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() else {
+                _ = endRename()
+                return
+            }
+            let name = node.name as NSString
+            let stem = name.deletingPathExtension as NSString
+            editor.selectedRange = NSRange(location: 0, length: node.isDir || stem.length == 0 ? name.length : stem.length)
+        }
+
+        /// 把输入框变回普通文字，交出刚才输入的内容。
+        private func endRename() -> (node: Node, field: NSTextField, text: String)? {
+            guard let current = editing else { return nil }
+            editing = nil
+            let field = current.field
+            let text = field.stringValue
+            field.delegate = nil
+            field.isEditable = false
+            field.drawsBackground = false
+            field.textColor = .labelColor
+            field.lineBreakMode = .byTruncatingMiddle
+            field.cell?.isScrollable = false
+            return (current.node, field, text)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.cancelOperation(_:)), let current = editing else { return false }
+            // Esc：放弃这次改名
+            cancelling = true
+            control.abortEditing()
+            cancelling = false
+            _ = endRename()
+            current.field.stringValue = current.node.name
+            table?.window?.makeFirstResponder(table)
+            return true
+        }
+
+        /// 回车、Tab 或点到别处都算确认。
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard !cancelling, let (node, field, text) = endRename() else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let table = self.table, table.window?.firstResponder === table.window else { return }
+                table.window?.makeFirstResponder(table)
+            }
+            let name = text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+            guard !name.isEmpty, name != node.name else {
+                field.stringValue = node.name
+                return
+            }
+            Task {
+                let renamed = await model.rename(node, to: name)
+                sync()
+                // 改成了就继续选中它；没改成就把名字显示回原样
+                if !renamed { table?.reloadData() }
+                select(named: renamed ? name : node.name)
+            }
+        }
+
+        private func select(named name: String) {
+            guard let table, let row = rows.firstIndex(where: { $0.name == name }) else { return }
+            table.selectRowIndexes([row], byExtendingSelection: false)
+            table.scrollRowToVisible(row)
         }
 
         // MARK: 打开和预览
@@ -264,6 +365,10 @@ struct EntryTable: NSViewRepresentable {
             let nodes = selectedNodes()
             guard !nodes.isEmpty else {
                 menu.addItem(item("解压全部…", #selector(extractAllAsk)))
+                if model.canDelete {
+                    menu.addItem(.separator())
+                    addEditItems(to: menu)
+                }
                 return
             }
             let onlyFiles = nodes.contains { !$0.isDir }
@@ -278,14 +383,26 @@ struct EntryTable: NSViewRepresentable {
             menu.addItem(item("解压到压缩包所在的文件夹", #selector(menuExtractBeside)))
             if model.canDelete {
                 menu.addItem(.separator())
+                if nodes.count == 1 {
+                    menu.addItem(item("重命名", #selector(menuRename)))
+                }
                 menu.addItem(item("从压缩包中删除…", #selector(menuDelete)))
+                addEditItems(to: menu)
             }
             menu.addItem(.separator())
             menu.addItem(item("拷贝包内路径", #selector(menuCopyPath)))
         }
 
-        private func item(_ title: String, _ action: Selector) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        /// 往压缩包里加东西的两项：选文件，或者粘贴访达里拷贝的文件。
+        private func addEditItems(to menu: NSMenu) {
+            menu.addItem(item("添加文件…", #selector(menuAdd)))
+            let paste = item("粘贴", #selector(menuPaste))
+            paste.isEnabled = !BrowserModel.clipboardFiles().isEmpty
+            menu.addItem(paste)
+        }
+
+        private func item(_ title: LocalizedStringResource, _ action: Selector) -> NSMenuItem {
+            let item = NSMenuItem(title: String(localized: title), action: action, keyEquivalent: "")
             item.target = self
             return item
         }
@@ -297,10 +414,36 @@ struct EntryTable: NSViewRepresentable {
         @objc private func menuExtract() { model.extractSelection(ask: true) }
         @objc private func menuExtractBeside() { model.extractSelection(ask: false) }
         @objc private func menuDelete() { model.deleteSelection() }
+        @objc private func menuRename() { model.renameSelection() }
+        @objc private func menuAdd() { model.chooseAndAdd() }
+        @objc private func menuPaste() { model.pasteFromClipboard() }
         @objc private func menuCopyPath() {
             let text = selectedNodes().map(\.path).joined(separator: "\n")
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
+        }
+
+        // MARK: 从访达拖进来
+
+        /// 拖进来的文件加到哪个包内文件夹：落在文件夹那一行上就加进它里面，否则加到当前所在的文件夹。
+        func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+            // 从这个表格自己拖出去的不算（那是往访达拖）
+            if (info.draggingSource as? NSTableView) === tableView { return [] }
+            guard model.canEdit, info.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) else { return [] }
+            if operation == .on, row >= 0, row < rows.count, rows[row].isDir, !model.isSearching {
+                return .copy
+            }
+            tableView.setDropRow(-1, dropOperation: .on)
+            return .copy
+        }
+
+        func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+            let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+            guard let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL], !urls.isEmpty else { return false }
+            let folder = row >= 0 && row < rows.count && rows[row].isDir ? rows[row] : nil
+            // 等这次拖放结束再弹确认框，否则访达那边会一直卡在拖放状态
+            DispatchQueue.main.async { [model] in model.addFiles(urls, into: folder) }
+            return true
         }
 
         // MARK: 拖到访达
@@ -318,10 +461,11 @@ struct EntryTable: NSViewRepresentable {
             guard let archive = model.session else { return }
             let nodes = rowIndexes.compactMap { $0 < rows.count ? rows[$0] : nil }
             drag.set(DragBatch(session: archive, nodes: nodes))
+            (tableView as? ArchiveTableView)?.dragged = true
         }
 
         nonisolated func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
-            (filePromiseProvider.userInfo as? [String: String])?["name"] ?? "未命名"
+            (filePromiseProvider.userInfo as? [String: String])?["name"] ?? String(localized: "未命名")
         }
 
         nonisolated func operationQueue(for filePromiseProvider: NSFilePromiseProvider) -> OperationQueue {
@@ -362,8 +506,35 @@ final class DragState: @unchecked Sendable {
 
 final class ArchiveTableView: NSTableView {
     weak var owner: EntryTable.Coordinator?
+    /// 这次按下鼠标后有没有拖动起来
+    var dragged = false
+    private var pendingRename: DispatchWorkItem?
+
+    /// 和访达一样：点一下已经选中的那一项的名字，稍等片刻就进入改名；紧接着再点一下则是双击打开。
+    override func mouseDown(with event: NSEvent) {
+        pendingRename?.cancel()
+        pendingRename = nil
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        let only = IndexSet(integer: max(row, 0))
+        let onName = event.clickCount == 1
+            && event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty
+            && window?.firstResponder === self
+            && row >= 0 && selectedRowIndexes == only
+            && owner?.nameRect(row: row)?.contains(point) == true
+        dragged = false
+        super.mouseDown(with: event)
+        guard onName, !dragged, selectedRowIndexes == only else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.selectedRowIndexes == only, self.window?.firstResponder === self else { return }
+            self.owner?.beginRename()
+        }
+        pendingRename = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
+    }
 
     override func keyDown(with event: NSEvent) {
+        pendingRename?.cancel()
         let command = event.modifierFlags.contains(.command)
         switch event.keyCode {
         case 49:   // 空格：快速查看
@@ -374,6 +545,8 @@ final class ArchiveTableView: NSTableView {
             owner?.openSelection()
         case 126 where command:   // ⌘↑
             owner?.model.goUp()
+        case 120:   // F2：重命名（和 Windows 上的压缩软件一样）
+            owner?.model.renameSelection()
         case 51 where command, 117:   // ⌘⌫ 或向前删除键：从压缩包里删除
             owner?.model.deleteSelection()
         case 51:   // 退格：回上一级

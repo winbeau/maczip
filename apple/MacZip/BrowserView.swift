@@ -61,9 +61,9 @@ struct BrowserView: View {
 
     private var subtitle: String {
         guard let s = model.summary else { return "" }
-        var parts = [ArchiveKind.title(s.format), "\(s.fileCount) 个文件", Fmt.size(s.totalSize)]
+        var parts = [ArchiveKind.title(s.format), String(localized: "\(s.fileCount) 个文件"), Fmt.size(s.totalSize)]
         if s.archiveSize > 0, s.totalSize > 0 {
-            parts.append("压缩后 \(Fmt.size(s.archiveSize))")
+            parts.append(String(localized: "压缩后 \(Fmt.size(s.archiveSize))"))
         }
         return parts.joined(separator: " · ")
     }
@@ -102,6 +102,12 @@ struct BrowserView: View {
                 .disabled(model.phase != .ready)
                 .help("检查压缩包是否完好")
             if model.canDelete {
+                Button { model.chooseAndAdd() } label: { Label("添加", systemImage: "plus") }
+                    .disabled(!model.canEdit)
+                    .help("往压缩包里添加文件（也可以直接拖进来，或者用 ⌘V 粘贴）")
+                Button { model.renameSelection() } label: { Label("重命名", systemImage: "pencil") }
+                    .disabled(model.selection.count != 1 || !model.canEdit)
+                    .help("给所选的文件或文件夹改名（F2）")
                 Button { model.deleteSelection() } label: { Label("删除", systemImage: "trash") }
                     .disabled(model.selection.isEmpty || model.busy)
                     .help("从压缩包里删除所选项目（⌘⌫）")
@@ -175,16 +181,16 @@ private struct StatusBar: View {
     private var countText: String {
         if !model.selection.isEmpty {
             let size = model.selection.reduce(UInt64(0)) { $0 + $1.size }
-            return "已选 \(model.selection.count) 项，\(Fmt.size(size))"
+            return String(localized: "已选 \(model.selection.count) 项，\(Fmt.size(size))")
         }
-        return model.isSearching ? "找到 \(model.rows.count) 项" : "\(model.rows.count) 项"
+        return model.isSearching ? String(localized: "找到 \(model.rows.count) 项") : String(localized: "\(model.rows.count) 项")
     }
 
     private var badges: [String] {
         guard let s = model.summary else { return [] }
         var list: [String] = []
-        if s.encrypted { list.append("已加密") }
-        if s.volumes > 1 { list.append("\(s.volumes) 个分卷") }
+        if s.encrypted { list.append(String(localized: "已加密")) }
+        if s.volumes > 1 { list.append(String(localized: "\(s.volumes) 个分卷")) }
         return list
     }
 }

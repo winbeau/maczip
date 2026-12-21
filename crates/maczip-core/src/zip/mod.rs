@@ -84,8 +84,8 @@ pub struct ZipBackend {
     password: Option<String>,
     /// 每个可见条目在中央目录里的序号（隐藏了元数据条目，所以和下标不一定相同）
     ordinals: Vec<usize>,
-    /// 被隐藏的元数据条目：中央目录序号和路径
-    hidden: Vec<(usize, String)>,
+    /// 被隐藏的元数据条目：中央目录序号、路径、是不是目录
+    hidden: Vec<(usize, String, bool)>,
 }
 
 /// 文件开头是不是 zip（含分卷 zip 的首卷标记和空 zip）。
@@ -95,6 +95,14 @@ pub fn sniff(head: &[u8]) -> bool {
 }
 
 impl ZipBackend {
+    /// 这些条目，加上跟着它们走的隐藏元数据条目，在中央目录里的序号。
+    fn ordinals_with_metadata(&self, indices: &[usize]) -> std::collections::HashSet<usize> {
+        let picked: Vec<&Entry> = indices.iter().filter_map(|&i| self.entries.get(i)).collect();
+        let mut out: std::collections::HashSet<usize> = indices.iter().filter_map(|&i| self.ordinals.get(i).copied()).collect();
+        out.extend(self.hidden.iter().filter(|(_, path, _)| metadata_follows(path, &picked)).map(|(ord, _, _)| *ord));
+        out
+    }
+
     pub fn open(source: Source, opts: &OpenOptions) -> Result<ZipBackend> {
         let mut r = source.reader();
         let len = r.len();
@@ -303,8 +311,8 @@ impl ZipBackend {
         let names: std::collections::HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
         let keep: Vec<bool> = entries.iter().map(|e| !is_mac_metadata(&e.path, &|p| names.contains(p))).collect();
         let ordinals: Vec<usize> = keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect();
-        let hidden: Vec<(usize, String)> =
-            keep.iter().enumerate().filter(|(_, k)| !**k).map(|(i, _)| (i, entries[i].path.clone())).collect();
+        let hidden: Vec<(usize, String, bool)> =
+            keep.iter().enumerate().filter(|(_, k)| !**k).map(|(i, _)| (i, entries[i].path.clone(), entries[i].is_dir)).collect();
         let mut it = keep.iter();
         entries.retain(|_| *it.next().unwrap());
         let mut it = keep.iter();
@@ -489,11 +497,50 @@ impl Backend for ZipBackend {
         if !self.can_delete() {
             return Err(Error::Unsupported("分卷的 zip 不能直接修改".into()));
         }
-        let removed: Vec<&Entry> = indices.iter().filter_map(|&i| self.entries.get(i)).collect();
-        let mut remove: std::collections::HashSet<usize> =
-            indices.iter().filter_map(|&i| self.ordinals.get(i).copied()).collect();
-        remove.extend(self.hidden.iter().filter(|(_, path)| metadata_follows(path, &removed)).map(|(ord, _)| *ord));
-        edit::remove_records(&self.source.parts[0].0, &remove, ctl)
+        let edit = edit::Edit { remove: self.ordinals_with_metadata(indices), ..Default::default() };
+        edit::rewrite(&self.source.parts[0].0, &edit, ctl)
+    }
+    /// 改名只改写受影响条目的文件头和中央目录，数据原样照抄，加密的条目也不需要密码。
+    fn rename(&mut self, path: &str, new_name: &str, ctl: &Control) -> Result<()> {
+        if !self.can_delete() {
+            return Err(Error::Unsupported("分卷的 zip 不能直接修改".into()));
+        }
+        let (old, new) = crate::archive::plan_rename(&self.entries, path, new_name)?;
+        if old == new {
+            return Ok(());
+        }
+        let mut edit = edit::Edit::default();
+        for (i, e) in self.entries.iter().enumerate() {
+            if let Some(moved) = renamed(&e.path, &old, &new) {
+                edit.rename.insert(self.ordinals[i], if e.is_dir { format!("{moved}/") } else { moved });
+            }
+        }
+        for (ordinal, hidden, is_dir) in &self.hidden {
+            if let Some(moved) = renamed_metadata(hidden, &old, &new) {
+                edit.rename.insert(*ordinal, if *is_dir { format!("{moved}/") } else { moved });
+            }
+        }
+        edit::rewrite(&self.source.parts[0].0, &edit, ctl)
+    }
+    /// 新文件先压成一个临时 zip，再把它的条目原样接到原来的后面；被替换的旧条目同时去掉。
+    /// 包里有加密的条目时，新文件用同一个密码加密，免得一个包里一半加密一半没加密。
+    fn add(&mut self, inputs: &[std::path::PathBuf], dest_dir: &str, ctl: &Control) -> Result<()> {
+        if !self.can_delete() {
+            return Err(Error::Unsupported("分卷的 zip 不能直接修改".into()));
+        }
+        let mut opts = CreateOptions::new(Format::Zip);
+        if self.entries.iter().any(|e| e.encrypted) {
+            match self.password.clone().filter(|p| !p.is_empty()) {
+                Some(p) => opts.password = Some(p),
+                None => return Err(Error::PasswordRequired),
+            }
+        }
+        let plan = crate::archive::plan_add(&self.entries, inputs, dest_dir, ctl)?;
+        let path = self.source.parts[0].0.clone();
+        let fresh = crate::archive::TempPath::beside(&path);
+        crate::archive::create(&fresh.0, &plan.items, &opts, ctl)?;
+        let edit = edit::Edit { remove: self.ordinals_with_metadata(&plan.replaced), append: Some(&fresh.0), ..Default::default() };
+        edit::rewrite(&path, &edit, ctl)
     }
     fn entries(&self) -> &[Entry] {
         &self.entries

@@ -1,0 +1,25 @@
+/* 访达里显示的文件种类等名称的英文。Info.plist 里写的是中文。 */
+"ZIP 压缩包" = "ZIP archive";
+"7z 压缩包" = "7z archive";
+"RAR 压缩包" = "RAR archive";
+"tar 归档" = "tar archive";
+"tar.gz 归档" = "tar.gz archive";
+"tar.bz2 归档" = "tar.bz2 archive";
+"tar.xz 归档" = "tar.xz archive";
+"tar.zst 归档" = "tar.zst archive";
+"gzip 压缩文件" = "gzip compressed file";
+"bzip2 压缩文件" = "bzip2 compressed file";
+"xz 压缩文件" = "xz compressed file";
+"Zstandard 压缩文件" = "Zstandard compressed file";
+"分卷压缩包" = "Split archive";
+"要压缩的文件和文件夹" = "Files and folders to compress";
+"tar 压缩包" = "tar archive";
+"tgz 压缩包" = "tar.gz archive";
+"tbz2 压缩包" = "tar.bz2 archive";
+"txz 压缩包" = "tar.xz archive";
+"tzst 压缩包" = "tar.zst archive";
+"gz 压缩包" = "gzip compressed file";
+"bz2 压缩包" = "bzip2 compressed file";
+"xz 压缩包" = "xz compressed file";
+"zst 压缩包" = "Zstandard compressed file";
+"NSHumanReadableCopyright" = "The compression engine is written from scratch, following the published 7-Zip format documentation.";

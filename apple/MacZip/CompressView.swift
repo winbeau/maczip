@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor
 final class CompressModel: ObservableObject {
     /// 压缩程度只给三档。分卷这类少用的选项不放在界面上，需要时用命令行工具 mz。
-    static let levels: [(title: String, value: UInt32)] = [("快速", 1), ("标准", 5), ("最小体积", 9)]
+    static let levels: [(title: String, value: UInt32)] = [(String(localized: "快速"), 1), (String(localized: "标准"), 5), (String(localized: "最小体积"), 9)]
 
     let inputs: [URL]
     @Published var name: String
@@ -23,7 +23,7 @@ final class CompressModel: ObservableObject {
         // 界面上只有三档，设置里的值取最接近的一档
         let wanted = Prefs.defaultLevel
         level = Self.levels.min(by: { abs(Int($0.value) - Int(wanted)) < abs(Int($1.value) - Int(wanted)) })?.value ?? 5
-        inputSummary = inputs.count == 1 ? inputs[0].lastPathComponent : "\(inputs.count) 个项目"
+        inputSummary = inputs.count == 1 ? inputs[0].lastPathComponent : String(localized: "\(inputs.count) 个项目")
         measure()
     }
 
@@ -47,7 +47,7 @@ final class CompressModel: ObservableObject {
                 }
                 return sum
             }
-            if let total { inputSummary = "\(head)，共 \(Fmt.size(total))" }
+            if let total { inputSummary = String(localized: "\(head)，共 \(Fmt.size(total))") }
         }
     }
 
@@ -57,9 +57,9 @@ final class CompressModel: ObservableObject {
     /// 不能开始时给出原因，可以开始时为 nil。
     var problem: String? {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty { return "请输入压缩包的名称。" }
-        if trimmed.contains("/") || trimmed.contains(":") { return "名称里不能有“/”或“:”。" }
-        if canEncrypt, !password.isEmpty, password != confirm { return "两次输入的密码不一致。" }
+        if trimmed.isEmpty { return String(localized: "请输入压缩包的名称。") }
+        if trimmed.contains("/") || trimmed.contains(":") { return String(localized: "名称里不能有“/”或“:”。") }
+        if canEncrypt, !password.isEmpty, password != confirm { return String(localized: "两次输入的密码不一致。") }
         return nil
     }
 
@@ -103,7 +103,7 @@ struct CompressView: View {
                                 .truncationMode(.head)
                                 .foregroundStyle(.secondary)
                             Button("选择…") {
-                                if let chosen = Prompts.chooseFolder(title: "选择压缩包保存到哪里", startingAt: model.folder) {
+                                if let chosen = Prompts.chooseFolder(title: String(localized: "选择压缩包保存到哪里"), startingAt: model.folder) {
                                     model.folder = chosen
                                 }
                             }
@@ -133,7 +133,7 @@ struct CompressView: View {
                             }
                         }
                     } else {
-                        LabeledContent("密码", value: "\(ArchiveKind.title(model.format)) 格式不支持加密")
+                        LabeledContent("密码", value: String(localized: "\(ArchiveKind.title(model.format)) 格式不支持加密"))
                     }
                 } footer: {
                     if model.canEncrypt, !model.password.isEmpty {

@@ -37,13 +37,22 @@ jobs:
         run: brew install xcodegen
       - name: 构建
         run: scripts/build-app.sh
+      - name: 界面文字检查
+        run: |
+          scripts/i18n.py check
+          scripts/i18n.py sync
       - name: 自检
         run: |
           APP=dist.noindex/MacZip.app
           codesign --verify --deep --strict "$APP"
           echo "hello" > sample.txt
           "$APP/Contents/Helpers/mz" a sample.zip sample.txt
-          "$APP/Contents/Helpers/mz" l sample.zip
+          echo "more" > extra.txt
+          "$APP/Contents/Helpers/mz" u sample.zip extra.txt
+          "$APP/Contents/Helpers/mz" rn sample.zip extra.txt renamed.txt
+          "$APP/Contents/Helpers/mz" l sample.zip | grep -q renamed.txt
+          MZ_LANG=zh "$APP/Contents/Helpers/mz" l sample.zip
+          unzip -tq sample.zip
           "$APP/Contents/MacOS/MacZip" --selftest list "$PWD/sample.zip"
       - name: 做安装包
         run: |

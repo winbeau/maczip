@@ -690,3 +690,208 @@ fn reads_linux_style_tarballs() {
         }
     }
 }
+
+/// 改名、再加进新文件以后重新打开，内容应当等于「原来的目录做同样的改动」。
+fn check_edit(tmp: &TempDir, tree: &std::path::Path, extra: &std::path::Path, arc: &std::path::Path, password: Option<&str>, tag: &str) {
+    let ctl = Control::new();
+    let opts = OpenOptions { password: password.map(|s| s.to_string()), ..Default::default() };
+    let reopen = || open(arc, &opts, &ctl).unwrap_or_else(|e| panic!("{tag}: {e}"));
+
+    // 不合规的改名要被拒绝，压缩包保持原样
+    let mut b = reopen();
+    let before = b.entries().len();
+    assert!(b.rename("样本 sample/读我.txt", "空文件", &ctl).is_err(), "{tag}: 不能改成已有的名字");
+    assert!(b.rename("样本 sample/读我.txt", "RUN.SH", &ctl).is_err(), "{tag}: 只差大小写也算重名");
+    assert!(b.rename("样本 sample/读我.txt", "a/b", &ctl).is_err(), "{tag}: 名字里不能有斜杠");
+    assert!(b.rename("样本 sample/没有这个", "x", &ctl).is_err(), "{tag}");
+    assert!(b.add(&[extra.join("run.sh")], "样本 sample/读我.txt", &ctl).is_err(), "{tag}: 不能加到文件里面");
+    drop(b);
+    assert_eq!(reopen().entries().len(), before, "{tag}");
+
+    // 文件夹改名（里面有长文件名和深层目录），再给文件改名
+    reopen().rename("样本 sample/a/b", "乙 renamed", &ctl).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    reopen().rename("样本 sample/读我.txt", "说明.txt", &ctl).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let b = reopen();
+    assert_eq!(b.entries().len(), before, "{tag}: 改名不应该增减条目");
+    assert!(b.entries().iter().any(|e| e.path == "样本 sample/说明.txt"), "{tag}");
+    assert!(b.entries().iter().any(|e| e.path == "样本 sample/a/乙 renamed/c/d" && e.is_dir), "{tag}");
+    assert!(b.entries().iter().all(|e| !e.path.starts_with("样本 sample/a/b") && e.path != "样本 sample/读我.txt"), "{tag}");
+    drop(b);
+
+    // 加进新文件夹、替换一个已有文件、往已有的文件夹里加文件
+    let inputs = [extra.join("新增 added"), extra.join("run.sh"), extra.join("空目录")];
+    reopen().add(&inputs, "样本 sample", &ctl).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let b = reopen();
+    assert_eq!(b.entries().iter().filter(|e| e.path == "样本 sample/run.sh").count(), 1, "{tag}: 同名文件应当被替换而不是多出一份");
+    assert_eq!(b.entries().iter().filter(|e| e.path == "样本 sample/空目录").count(), 1, "{tag}");
+    if password.is_some() {
+        let added = b.entries().iter().find(|e| e.path == "样本 sample/新增 added/n1.txt").unwrap();
+        assert!(added.encrypted, "{tag}: 加密的包里新加的文件也要加密");
+    }
+    drop(b);
+    let stray: Vec<String> = std::fs::read_dir(arc.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".maczip-"))
+        .collect();
+    assert!(stray.is_empty(), "{tag}: {stray:?}");
+
+    let expect_root = tmp.path().join(format!("expect-{tag}"));
+    std::fs::create_dir_all(&expect_root).unwrap();
+    run(Command::new("cp").arg("-R").arg(tree).arg(&expect_root));
+    let expect = expect_root.join("样本 sample");
+    std::fs::rename(expect.join("a/b"), expect.join("a/乙 renamed")).unwrap();
+    std::fs::rename(expect.join("读我.txt"), expect.join("说明.txt")).unwrap();
+    run(Command::new("cp").arg("-R").arg(extra.join("新增 added")).arg(&expect));
+    run(Command::new("cp").arg("-p").arg(extra.join("run.sh")).arg(expect.join("run.sh")));
+    run(Command::new("cp").arg(extra.join("空目录/里面.txt")).arg(expect.join("空目录/里面.txt")));
+    let report = unpack(arc, &tmp.path().join(format!("after-{tag}")), password);
+    assert_eq!(snapshot(&report.outputs[0]), snapshot(&expect), "{tag}：改名和添加后的内容不对");
+}
+
+#[test]
+fn rename_and_add_in_place() {
+    let tmp = TempDir::new("edit");
+    let tree = make_tree(tmp.path());
+    let seven = seven_zip();
+    let extra = tmp.path().join("extra");
+    std::fs::create_dir_all(extra.join("新增 added/sub")).unwrap();
+    std::fs::create_dir_all(extra.join("空目录")).unwrap();
+    std::fs::write(extra.join("新增 added/n1.txt"), "新文件\n".repeat(500)).unwrap();
+    std::fs::write(extra.join("新增 added/sub/n2.bin"), noise(70_000, 9)).unwrap();
+    std::fs::write(extra.join("空目录/里面.txt"), "x").unwrap();
+    std::fs::write(extra.join("run.sh"), "#!/bin/sh\necho replaced\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(extra.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    for (name, format, password, names) in [
+        ("e1.zip", Format::Zip, None, false),
+        ("e2.zip", Format::Zip, Some("pw"), false),
+        ("e3.7z", Format::SevenZ, None, false),
+        ("e4.7z", Format::SevenZ, Some("pw"), true),
+        ("e6.tar", Format::Tar, None, false),
+        ("e7.tar.gz", Format::TarGz, None, false),
+        ("e8.tar.xz", Format::TarXz, None, false),
+        ("e9.tar.zst", Format::TarZst, None, false),
+        ("e10.tar.bz2", Format::TarBz2, None, false),
+    ] {
+        let arc = tmp.path().join(name);
+        let mut opts = CreateOptions::new(format);
+        opts.password = password.map(|s: &str| s.to_string());
+        opts.encrypt_names = names;
+        pack(&tree, &arc, &opts);
+        check_edit(&tmp, &tree, &extra, &arc, password, name);
+
+        // 改过的压缩包，系统自带的工具解出来也是同样的内容
+        let out = tmp.path().join(format!("sys-{name}"));
+        std::fs::create_dir_all(&out).unwrap();
+        let expect = tmp.path().join(format!("expect-{name}")).join("样本 sample");
+        match format {
+            Format::Zip if password.is_none() => {
+                run(Command::new("unzip").arg("-tq").arg(&arc));
+                run(Command::new("ditto").arg("-xk").arg(&arc).arg(&out));
+                assert_eq!(snapshot(&out.join("样本 sample")), snapshot(&expect), "{name}：ditto 解出来的不一致");
+            }
+            Format::Tar | Format::TarGz | Format::TarXz | Format::TarZst | Format::TarBz2 => {
+                run(Command::new("bsdtar").arg("-xf").arg(&arc).arg("-C").arg(&out));
+                assert_eq!(snapshot(&out.join("样本 sample")), snapshot(&expect), "{name}：bsdtar 解出来的不一致");
+            }
+            _ => {}
+        }
+        if let Some(z) = &seven {
+            let mut cmd = Command::new(z);
+            cmd.arg("t").arg(format!("-p{}", password.unwrap_or("x"))).arg(&arc);
+            assert!(run(&mut cmd).contains("Everything is Ok"), "7-Zip 校验 {name} 失败");
+        }
+        if names {
+            let ctl = Control::new();
+            assert!(matches!(open(&arc, &OpenOptions::default(), &ctl), Err(Error::PasswordRequired)));
+        }
+    }
+
+    // 加密的 zip 不给密码就不能往里加（新文件没法用同一个密码加密）
+    let locked = tmp.path().join("locked.zip");
+    let mut opts = CreateOptions::new(Format::Zip);
+    opts.password = Some("pw".into());
+    pack(&tree, &locked, &opts);
+    let ctl = Control::new();
+    let mut b = open(&locked, &OpenOptions::default(), &ctl).unwrap();
+    assert!(matches!(b.add(&[extra.join("run.sh")], "", &ctl), Err(Error::PasswordRequired)));
+    // 改名不需要密码
+    b.rename("样本 sample/空文件", "空的", &ctl).unwrap();
+    drop(b);
+
+    // 访达做的 zip：正主改名后，__MACOSX 里的元数据条目跟着改
+    let dz = tmp.path().join("ditto.zip");
+    run(Command::new("xattr").arg("-w").arg("com.example.note").arg("hello").arg(tree.join("读我.txt")));
+    run(Command::new("ditto").arg("-c").arg("-k").arg("--sequesterRsrc").arg("--keepParent").arg(&tree).arg(&dz));
+    check_edit(&tmp, &tree, &extra, &dz, None, "ditto.zip");
+    // 名字原样存在 zip 的目录里（unzip 列目录时会把中文打成问号，所以直接在文件里找）
+    let raw = std::fs::read(&dz).unwrap();
+    let has = |needle: &str| raw.windows(needle.len()).any(|w| w == needle.as_bytes());
+    assert!(has("__MACOSX/样本 sample/._说明.txt"), "元数据条目应当跟着改名");
+    assert!(has("__MACOSX/样本 sample/a/乙 renamed/c/"), "元数据目录应当跟着改名，并且还是目录");
+    // （符号链接“链接”的内容就是“读我.txt”这几个字，所以要带着上一级目录一起找）
+    assert!(!has("sample/读我.txt") && !has("sample/._读我.txt") && !has("sample/a/b/"), "旧名字不应该还留在包里");
+    run(Command::new("unzip").arg("-tq").arg(&dz));
+
+    // GNU 格式的 tar（长名用 L 扩展头）和 pax 格式的 tar
+    for (file, fmt) in [("gnu.tar.gz", "gnutar"), ("pax.tar", "pax"), ("ustar.tar.xz", "ustar")] {
+        let arc = tmp.path().join(file);
+        let mut cmd = Command::new("bsdtar");
+        cmd.current_dir(tmp.path()).arg("--no-mac-metadata").arg("--format").arg(fmt).arg("-caf").arg(&arc).arg("样本 sample");
+        run(&mut cmd);
+        check_edit(&tmp, &tree, &extra, &arc, None, file);
+        // 系统的 bsdtar 解出来也是同样的内容（长文件名跟着文件夹一起改了名）
+        let out = tmp.path().join(format!("sys-{file}"));
+        std::fs::create_dir_all(&out).unwrap();
+        run(Command::new("bsdtar").arg("-xf").arg(&arc).arg("-C").arg(&out));
+        let expect = tmp.path().join(format!("expect-{file}")).join("样本 sample");
+        assert_eq!(snapshot(&out.join("样本 sample")), snapshot(&expect), "{file}：bsdtar 解出来的不一致");
+        let long = format!("a/乙 renamed/c/d/{}.txt", "很长的名字".repeat(12));
+        assert!(out.join("样本 sample").join(long).is_file(), "{file}：长文件名没有跟着文件夹改名");
+    }
+
+    // 硬链接：给它指向的文件改名后，链接还要连得上
+    let hl = tmp.path().join("hl");
+    std::fs::create_dir_all(hl.join("pkg")).unwrap();
+    std::fs::write(hl.join("pkg/原件.txt"), "data\n").unwrap();
+    std::fs::hard_link(hl.join("pkg/原件.txt"), hl.join("pkg/硬链接.txt")).unwrap();
+    let arc = tmp.path().join("hard.tar");
+    let mut cmd = Command::new("bsdtar");
+    cmd.current_dir(&hl).arg("--no-mac-metadata").arg("-cf").arg(&arc).arg("pkg");
+    run(&mut cmd);
+    let ctl = Control::new();
+    let mut b = open(&arc, &OpenOptions::default(), &ctl).unwrap();
+    let first = b.entries().iter().find(|e| !e.is_dir && !e.is_symlink).unwrap().path.clone();
+    b.rename(&first, "改过名.txt", &ctl).unwrap();
+    drop(b);
+    let out = tmp.path().join("hard-out");
+    std::fs::create_dir_all(&out).unwrap();
+    run(Command::new("bsdtar").arg("-xf").arg(&arc).arg("-C").arg(&out));
+    let names: Vec<String> = std::fs::read_dir(out.join("pkg")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"改过名.txt".to_string()), "{names:?}");
+    for n in &names {
+        assert_eq!(std::fs::read(out.join("pkg").join(n)).unwrap(), b"data\n");
+    }
+}
+
+#[test]
+fn archive_stem_handles_non_ascii_names() {
+    // 名字很短又带中文时，结尾往前数几个字节会落在一个字的中间
+    for (name, stem) in [
+        ("演示.7z", "演示"),
+        ("示.gz", "示"),
+        ("资料.tar.gz", "资料"),
+        ("备份.zip.001", "备份"),
+        ("照片.part1.rar", "照片"),
+        ("文.7z.002", "文"),
+        ("a.7z", "a"),
+        ("演示", "演示"),
+    ] {
+        assert_eq!(archive_stem(std::path::Path::new(name)), stem, "{name}");
+    }
+}

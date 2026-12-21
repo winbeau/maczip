@@ -7,10 +7,10 @@ extension MzError {
     /// 可以直接显示给用户的说明。
     var userMessage: String {
         switch self {
-        case .PasswordRequired: return "这个压缩包需要密码。"
-        case .WrongPassword: return "密码不正确。"
-        case .Cancelled: return "已取消。"
-        case .UnknownFormat: return "这不是 MacZip 能识别的压缩包。"
+        case .PasswordRequired: return String(localized: "这个压缩包需要密码。", bundle: .ui)
+        case .WrongPassword: return String(localized: "密码不正确。", bundle: .ui)
+        case .Cancelled: return String(localized: "已取消。", bundle: .ui)
+        case .UnknownFormat: return String(localized: "这不是 MacZip 能识别的压缩包。", bundle: .ui)
         case .MissingVolume(let message), .Unsupported(let message), .Corrupt(let message),
              .Io(let message), .Other(let message):
             return message
@@ -23,6 +23,11 @@ extension MzError {
         default: return false
         }
     }
+}
+
+/// 让引擎的提示文字和界面用同一种语言。每个用到引擎的程序启动时调一次。
+func syncEngineLanguage() {
+    setLanguage(code: UILanguage.code)
 }
 
 func describe(_ error: Error) -> String {
@@ -60,9 +65,9 @@ enum Fmt {
 
     static func duration(_ seconds: TimeInterval) -> String {
         let s = Int(seconds.rounded())
-        if s < 60 { return "\(max(s, 1)) 秒" }
-        if s < 3600 { return "\(s / 60) 分 \(s % 60) 秒" }
-        return "\(s / 3600) 小时 \(s % 3600 / 60) 分"
+        if s < 60 { return String(localized: "\(max(s, 1)) 秒", bundle: .ui) }
+        if s < 3600 { return String(localized: "\(s / 60) 分 \(s % 60) 秒", bundle: .ui) }
+        return String(localized: "\(s / 3600) 小时 \(s % 3600 / 60) 分", bundle: .ui)
     }
 }
 

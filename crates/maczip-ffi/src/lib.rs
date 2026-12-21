@@ -63,7 +63,8 @@ impl From<ArchiveFormat> for core::Format {
     }
 }
 
-/// 错误。界面按种类决定怎么反应（比如要密码时弹输入框），`message` 是可以直接显示的中文说明。
+/// 错误。界面按种类决定怎么反应（比如要密码时弹输入框），`message` 是可以直接显示的说明，
+/// 语言由 `set_language` 决定。
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MzError {
     #[error("需要密码")]
@@ -363,6 +364,33 @@ impl Archive {
         Ok(b.delete(&picked, &ctl)?)
     }
 
+    /// 给包里的文件或文件夹改名（`path` 是它现在的包内路径，`new_name` 只是名字，不带目录）。
+    /// 成功后要重新打开压缩包。能删除的格式都能改名。
+    pub fn rename_entry(
+        &self,
+        path: String,
+        new_name: String,
+        listener: Option<Box<dyn ProgressListener>>,
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Result<()> {
+        let ctl = control(listener, cancel);
+        Ok(self.lock().rename(&path, &new_name, &ctl)?)
+    }
+
+    /// 把磁盘上的文件和文件夹加进包里的 `dest_dir`（空串是最外层），同名文件被替换。
+    /// 成功后要重新打开压缩包。能删除的格式都能添加。
+    pub fn add_files(
+        &self,
+        paths: Vec<String>,
+        dest_dir: String,
+        listener: Option<Box<dyn ProgressListener>>,
+        cancel: Option<Arc<CancelToken>>,
+    ) -> Result<()> {
+        let ctl = control(listener, cancel);
+        let inputs: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+        Ok(self.lock().add(&inputs, &dest_dir, &ctl)?)
+    }
+
     /// 完整校验一遍，返回校验过的文件数。
     pub fn test(&self, listener: Option<Box<dyn ProgressListener>>, cancel: Option<Arc<CancelToken>>) -> Result<u64> {
         let ctl = control(listener, cancel);
@@ -375,7 +403,7 @@ impl Archive {
         let ctl = control(None, cancel);
         let mut b = self.lock();
         if index as usize >= b.entries().len() {
-            return Err(MzError::Other { message: "条目不存在".into() });
+            return Err(MzError::Other { message: core::i18n::tr("条目不存在").into_owned() });
         }
         Ok(core::read_entry(b.as_mut(), index as usize, limit as usize, &ctl)?)
     }
@@ -439,6 +467,12 @@ pub fn archive_stem(path: String) -> String {
 #[uniffi::export]
 pub fn unique_path(path: String) -> String {
     core::extract::unique_path(Path::new(&path)).to_string_lossy().into_owned()
+}
+
+/// 引擎的提示文字用哪种语言：`zh` 开头的语言代码用中文，其余用英文。界面启动时按自己的语言设一次。
+#[uniffi::export]
+pub fn set_language(code: String) {
+    core::i18n::set_language(&code);
 }
 
 #[uniffi::export]

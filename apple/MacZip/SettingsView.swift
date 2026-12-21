@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var iconPreviews: [String: NSImage] = [:]
     @State private var applyingIcon: String?
     @State private var iconMessage: String?
+    @State private var language = AppLanguage.choice
 
     var body: some View {
         Form {
@@ -67,7 +68,7 @@ struct SettingsView: View {
                         iconTile(id: preset.id, title: preset.title)
                     }
                     if iconPreviews[DocIcons.customChoice] != nil {
-                        iconTile(id: DocIcons.customChoice, title: "我的图片")
+                        iconTile(id: DocIcons.customChoice, title: String(localized: "我的图片"))
                     }
                     Button { importIcon() } label: {
                         VStack(spacing: 6) {
@@ -121,9 +122,26 @@ struct SettingsView: View {
             } footer: {
                 Text("也可以在访达里选中一个压缩包，按 ⌘I，在“打开方式”里选择 MacZip 并点“全部更改”。")
             }
+            Section {
+                Picker("界面语言", selection: $language) {
+                    Text("跟随系统").tag(AppLanguage.system)
+                    ForEach(AppLanguage.choices, id: \.code) { item in
+                        Text(verbatim: item.name).tag(item.code)
+                    }
+                }
+                .onChange(of: language) { _, picked in
+                    guard picked != AppLanguage.choice else { return }
+                    AppLanguage.set(picked)
+                    Task { await offerRelaunch() }
+                }
+            } header: {
+                Text("语言")
+            } footer: {
+                Text("换语言后要重新打开 \(AppInfo.name) 才会生效。访达的右键菜单和空格预览会马上跟着换。")
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 640)
+        .frame(width: 520, height: 700)
         .task { await loadIconPreviews() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             extensionEnabled = FIFinderSyncController.isExtensionEnabled
@@ -189,34 +207,44 @@ extension SettingsView {
             do {
                 try await offMainThrowing { try DocIcons.install(choice: id, resign: true) }
                 docIcon = id
-                iconMessage = "已换成新图标。"
+                iconMessage = String(localized: "已换成新图标。")
                 await offerFinderRefresh()
             } catch {
-                iconMessage = "没有换成：\(error.localizedDescription)"
+                iconMessage = String(localized: "没有换成：\(error.localizedDescription)")
             }
             applyingIcon = nil
         }
     }
 
+    /// 换了语言以后问一下要不要现在重新打开应用。
+    private func offerRelaunch() async {
+        let go = await Prompts.confirm(
+            String(localized: "要现在重新打开 \(AppInfo.name) 吗？"),
+            String(localized: "新的语言在重新打开后生效。正在进行的任务会被中止。"),
+            action: String(localized: "重新打开"), window: NSApp.keyWindow
+        )
+        if go { AppLanguage.relaunch() }
+    }
+
     /// 新图标要重新打开访达才看得到。访达重开会打断正在进行的拷贝，所以先问一句。
     private func offerFinderRefresh() async {
         let go = await Prompts.confirm(
-            "要现在重新打开访达吗？",
-            "访达重新打开后才会显示新图标。窗口会关掉再恢复；正在进行的拷贝或移动会中断。",
-            action: "重新打开访达", window: NSApp.keyWindow)
+            String(localized: "要现在重新打开访达吗？"),
+            String(localized: "访达重新打开后才会显示新图标。窗口会关掉再恢复；正在进行的拷贝或移动会中断。"),
+            action: String(localized: "重新打开访达"), window: NSApp.keyWindow)
         if go {
             refreshFinder()
         } else {
-            iconMessage = "已换成新图标。点“刷新访达里的图标”后访达才会显示。"
+            iconMessage = String(localized: "已换成新图标。点“刷新访达里的图标”后访达才会显示。")
         }
     }
 
     private func refreshFinder() {
         guard applyingIcon == nil else { return }
-        iconMessage = "正在刷新…"
+        iconMessage = String(localized: "正在刷新…")
         Task {
             let done = await offMain { DocIcons.refreshFinder() }
-            iconMessage = done ? "访达已重新打开，图标已刷新。" : "没能重新打开访达，请重启电脑后再看。"
+            iconMessage = done ? String(localized: "访达已重新打开，图标已刷新。") : String(localized: "没能重新打开访达，请重启电脑后再看。")
         }
     }
 
@@ -224,13 +252,13 @@ extension SettingsView {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
-        panel.prompt = "用作图标"
-        panel.message = "选一张方形的图片"
+        panel.prompt = String(localized: "用作图标")
+        panel.message = String(localized: "选一张方形的图片")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try DocIcons.importCustom(from: url)
         } catch {
-            iconMessage = "没有导入：\(error.localizedDescription)"
+            iconMessage = String(localized: "没有导入：\(error.localizedDescription)")
             return
         }
         iconPreviews[DocIcons.customChoice] = DocIcons.preview(for: DocIcons.customChoice)
@@ -264,14 +292,14 @@ enum DefaultApps {
         var all = groups
         // .001 这类分卷没有系统统一的类型，装了别的压缩软件时才有；有就一并处理
         if let split = UTType(filenameExtension: "001"), !split.identifier.hasPrefix("dyn.") {
-            all.append(("分卷（.001）", [split.identifier]))
+            all.append((String(localized: "分卷（.001）"), [split.identifier]))
         }
         return all.map { title, ids in
             let types = ids.compactMap { UTType($0) }
             let apps = types.compactMap { NSWorkspace.shared.urlForApplication(toOpen: $0)?.standardizedFileURL }
             let isOurs = !apps.isEmpty && apps.allSatisfy { $0 == ours }
             let names = Array(Set(apps.map { $0.deletingPathExtension().lastPathComponent })).sorted()
-            return Row(title: title, types: types, current: names.isEmpty ? "未指定" : names.joined(separator: "、"), isOurs: isOurs)
+            return Row(title: title, types: types, current: names.isEmpty ? String(localized: "未指定") : names.joined(separator: "、"), isOurs: isOurs)
         }
     }
 

@@ -74,7 +74,9 @@ pub fn archive_stem(path: &Path) -> String {
     let lower = name.to_ascii_lowercase();
     let mut lower = lower.as_str();
     // 分卷后缀
-    if lower.len() > 4 && lower[lower.len() - 4..].starts_with('.') && lower[lower.len() - 3..].bytes().all(|b| b.is_ascii_digit()) {
+    // 按字节看结尾：名字里有中文时，倒数第 4 个字节可能落在一个字的中间，不能直接按它切字符串
+    let tail = lower.as_bytes();
+    if tail.len() > 4 && tail[tail.len() - 4] == b'.' && tail[tail.len() - 3..].iter().all(|b| b.is_ascii_digit()) {
         stem = &stem[..stem.len() - 4];
         lower = &lower[..lower.len() - 4];
     }
@@ -142,7 +144,7 @@ pub fn collect_inputs(paths: &[PathBuf], skip_junk: bool, ctl: &Control) -> Resu
     let mut out = Vec::new();
     let mut used = std::collections::HashSet::new();
     for path in paths {
-        let raw = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "文件".into());
+        let raw = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| crate::i18n::tr("文件").into_owned());
         let mut name: String = raw.nfc().collect();
         // 来自不同文件夹的同名项目：后来的加序号
         let mut n = 2;
@@ -330,16 +332,102 @@ pub(crate) fn replace_file(temp: TempPath, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 用「解出要保留的条目，再重新打包」的办法删除条目。固实压缩的格式（7z）只能这样做：
-/// 一个压缩块里的文件是连在一起压的，没法单独拿掉其中一个。
-pub(crate) fn rebuild_without(
-    backend: &mut dyn Backend,
-    path: &Path,
-    remove: &[usize],
-    opts: &CreateOptions,
-    ctl: &Control,
-) -> Result<()> {
-    let remove: std::collections::HashSet<usize> = remove.iter().copied().collect();
+/// 改名前的检查。返回（原来的路径，改名后的路径）；两者相同表示不用改。
+pub(crate) fn plan_rename(entries: &[Entry], path: &str, new_name: &str) -> Result<(String, String)> {
+    let old = path.trim_matches('/').to_string();
+    let exists = entries.iter().any(|e| renamed(&e.path, &old, "").is_some());
+    if old.is_empty() || !exists {
+        return Err(Error::Other("包里没有这个项目".into()));
+    }
+    let name: String = new_name.nfc().collect();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') || name.len() > 255 {
+        return Err(Error::Other("这个名字不能用：不能为空，不能含“/”，也不能太长".into()));
+    }
+    let new = match old.rfind('/') {
+        Some(i) => format!("{}/{name}", &old[..i]),
+        None => name,
+    };
+    if new == old {
+        return Ok((old, new));
+    }
+    // 只差大小写的名字在 Mac 上解出来会互相覆盖，所以按不分大小写来查重
+    let wanted = new.to_lowercase();
+    let taken = entries.iter().any(|e| {
+        renamed(&e.path, &old, "").is_none() && renamed(&e.path.to_lowercase(), &wanted, "").is_some()
+    });
+    if taken {
+        return Err(Error::Other("这个位置已经有叫这个名字的项目".into()));
+    }
+    Ok((old, new))
+}
+
+/// 往包里加文件前的准备：展开输入、算出包内路径、找出要被替换的旧条目。
+pub(crate) struct AddPlan {
+    pub items: Vec<InputItem>,
+    /// 被新文件替换掉的旧条目下标
+    pub replaced: Vec<usize>,
+}
+
+pub(crate) fn plan_add(entries: &[Entry], inputs: &[PathBuf], dest_dir: &str, ctl: &Control) -> Result<AddPlan> {
+    let dest = dest_dir.trim_matches('/');
+    if dest.split('/').any(|c| c == "." || c == "..") || dest.contains('\0') {
+        return Err(Error::Other("包内的目标位置不对".into()));
+    }
+    let existing: std::collections::HashMap<&str, &Entry> = entries.iter().map(|e| (e.path.as_str(), e)).collect();
+    // 目标位置的每一级都不能是文件
+    let mut at = 0;
+    while !dest.is_empty() {
+        let end = dest[at..].find('/').map(|i| at + i).unwrap_or(dest.len());
+        if existing.get(&dest[..end]).is_some_and(|e| !e.is_dir) {
+            return Err(Error::Other(format!("“{}”是文件，不能往它里面加东西", &dest[..end])));
+        }
+        if end == dest.len() {
+            break;
+        }
+        at = end + 1;
+    }
+    let mut items = collect_inputs(inputs, true, ctl)?;
+    if items.is_empty() {
+        return Err(Error::Other("没有要添加的文件".into()));
+    }
+    let mut replaced = Vec::new();
+    let mut kept = Vec::with_capacity(items.len());
+    for mut item in items.drain(..) {
+        if !dest.is_empty() {
+            item.name = format!("{dest}/{}", item.name);
+        }
+        match existing.get(item.name.as_str()) {
+            // 文件夹已经在包里：沿用旧的，只往里加内容
+            Some(e) if e.is_dir && item.kind == ItemKind::Dir => continue,
+            Some(e) if e.is_dir || item.kind == ItemKind::Dir => {
+                return Err(Error::Other(format!("“{}”在包里和要添加的一个是文件、一个是文件夹，不能替换", item.name)));
+            }
+            Some(e) => replaced.push(e.index),
+            None => {}
+        }
+        kept.push(item);
+    }
+    if kept.is_empty() {
+        return Err(Error::Other("这些文件夹包里已经有了，没有新内容可加".into()));
+    }
+    Ok(AddPlan { items: kept, replaced })
+}
+
+/// 重建压缩包时要做的修改。
+#[derive(Default)]
+pub(crate) struct Rebuild {
+    /// 不要了的条目
+    pub remove: Vec<usize>,
+    /// 改名：（原来的路径，改名后的路径）
+    pub rename: Option<(String, String)>,
+    /// 新加进来的文件
+    pub add: Vec<InputItem>,
+}
+
+/// 用「解出要保留的条目，再重新打包」的办法修改压缩包。固实压缩的格式（7z）只能这样做：
+/// 一个压缩块里的文件是连在一起压的，没法单独拿掉或换掉其中一个。
+pub(crate) fn rebuild(backend: &mut dyn Backend, path: &Path, edit: Rebuild, opts: &CreateOptions, ctl: &Control) -> Result<()> {
+    let remove: std::collections::HashSet<usize> = edit.remove.iter().copied().collect();
     let kept: Vec<usize> = (0..backend.entries().len()).filter(|i| !remove.contains(i)).collect();
     // 重建要经过磁盘。只差大小写的两个名字在这里的文件系统上会互相覆盖，遇到就不做，免得丢文件
     let mut seen = std::collections::HashSet::new();
@@ -350,21 +438,35 @@ pub(crate) fn rebuild_without(
     }
     let staging = TempPath::beside(path);
     std::fs::create_dir_all(&staging.0)?;
-    let extract = ExtractOptions {
-        dest: staging.0.clone(),
-        smart_folder: false,
-        archive_name: String::new(),
-        conflict: Conflict::Overwrite,
-        strip_prefix: String::new(),
-        archive_path: None,
-    };
-    let report = crate::extract::extract_to_dir(backend, Some(&kept), &extract, ctl)?;
-    if !report.skipped.is_empty() {
-        return Err(Error::Unsupported("有条目没法原样取出，为了不丢内容，没有修改压缩包".into()));
+    let mut items = Vec::new();
+    if !kept.is_empty() {
+        let extract = ExtractOptions {
+            dest: staging.0.clone(),
+            smart_folder: false,
+            archive_name: String::new(),
+            conflict: Conflict::Overwrite,
+            strip_prefix: String::new(),
+            archive_path: None,
+        };
+        let report = crate::extract::extract_to_dir(backend, Some(&kept), &extract, ctl)?;
+        if !report.skipped.is_empty() {
+            return Err(Error::Unsupported("有条目没法原样取出，为了不丢内容，没有修改压缩包".into()));
+        }
+        let mut tops: Vec<PathBuf> = std::fs::read_dir(&staging.0)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        tops.sort();
+        items = collect_inputs(&tops, false, ctl)?;
     }
-    let mut tops: Vec<PathBuf> = std::fs::read_dir(&staging.0)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    tops.sort();
-    let items = collect_inputs(&tops, false, ctl)?;
+    if let Some((old, new)) = &edit.rename {
+        for item in &mut items {
+            if let Some(moved) = renamed(&item.name, old, new) {
+                item.name = moved;
+            }
+        }
+    }
+    items.extend(edit.add);
+    if items.is_empty() {
+        return Err(Error::Other("压缩包里至少要留一个项目".into()));
+    }
     let fresh = TempPath::beside(path);
     create(&fresh.0, &items, opts, ctl)?;
     replace_file(fresh, path)

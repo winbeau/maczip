@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod encoding;
 pub mod error;
 pub mod extract;
+pub mod i18n;
 pub mod model;
 pub mod rar;
 pub mod sevenz;

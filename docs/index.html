@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MacZip：macOS 原生的压缩与解压工具</title>
-<meta name="description" content="MacZip 是 macOS 原生的压缩与解压工具：不解压直接浏览、在压缩包里删除文件、访达右键和工具栏按钮、中文文件名不乱码。">
+<meta name="description" content="MacZip 是 macOS 原生的压缩与解压工具：不解压直接浏览、在压缩包里添加、改名和删除文件、访达右键和工具栏按钮、中文文件名不乱码。">
 <link rel="icon" href="assets/icon.png">
 <meta property="og:title" content="MacZip">
 <meta property="og:description" content="macOS 原生的压缩与解压工具，Swift 写界面，Rust 写引擎。">
@@ -149,7 +149,7 @@
     <div class="hero">
       <img class="logo" src="assets/icon.png" alt="MacZip 图标">
       <h1>打开压缩包，<br>像打开文件夹一样</h1>
-      <p>macOS 原生的压缩与解压工具。不用先解压就能浏览、预览、取出和删除里面的文件。</p>
+      <p>macOS 原生的压缩与解压工具。不用先解压就能浏览、预览、取出里面的文件，也能直接往里加文件、改名和删除。</p>
       <div class="actions">
         <a class="btn primary" href="https://github.com/winbeau/maczip/releases/latest">下载安装包</a>
         <a class="btn" href="https://github.com/winbeau/maczip">查看源码</a>
@@ -185,10 +185,11 @@
       <div class="grid">
         <div class="glass feature"><span class="emoji">📦</span><h3>常见格式都能开</h3><p>zip、7z、tar.gz、tar.xz、tar.zst 可以压缩和解压，rar 可以解压，分卷也认。</p></div>
         <div class="glass feature"><span class="emoji">👀</span><h3>不解压直接看</h3><p>像文件夹一样浏览，按空格预览，把要的文件直接拖到访达。</p></div>
-        <div class="glass feature"><span class="emoji">🗑️</span><h3>直接改压缩包</h3><p>在包里删掉不要的文件或文件夹，压缩包随即更新，不用解开再重新打包。</p></div>
+        <div class="glass feature"><span class="emoji">✏️</span><h3>直接改压缩包</h3><p>⌘V 粘贴或拖入新文件、在行上直接改名、删掉不要的，压缩包随即更新，不用解开再重新打包。</p></div>
         <div class="glass feature"><span class="emoji">🖱️</span><h3>访达里一点就用</h3><p>右键菜单、工具栏按钮、双击打开、空格预览，可以设成系统默认。</p></div>
         <div class="glass feature"><span class="emoji">🀄</span><h3>中文文件名不乱码</h3><p>Windows 上打的压缩包自动识别编码，不用手动选。</p></div>
         <div class="glass feature"><span class="emoji">🔒</span><h3>加密和安全解压</h3><p>AES-256 密码保护；压缩包里的可疑路径不会写到目标文件夹以外。</p></div>
+        <div class="glass feature"><span class="emoji">🌐</span><h3>中文和英文界面</h3><p>默认跟随系统语言，也可以在设置里固定，访达菜单和空格预览一起换。</p></div>
       </div>
     </section>
 
@@ -221,9 +222,9 @@
       <h2>支持的格式</h2>
       <div class="glass formats">
         <table>
-          <thead><tr><th>格式</th><th>解压</th><th>压缩</th><th>密码</th><th>在包内删除</th></tr></thead>
+          <thead><tr><th>格式</th><th>解压</th><th>压缩</th><th>密码</th><th>在包内添加、改名、删除</th></tr></thead>
           <tbody>
-            <tr><td>zip</td><td>✓</td><td>✓</td><td>AES-256</td><td>✓ 不重新压缩</td></tr>
+            <tr><td>zip</td><td>✓</td><td>✓</td><td>AES-256</td><td>✓ 原有内容不重新压缩</td></tr>
             <tr><td>7z</td><td>✓</td><td>✓</td><td>AES-256，可加密文件名</td><td>✓ 重新打包</td></tr>
             <tr><td>tar 系列</td><td>✓</td><td>✓</td><td>—</td><td>✓</td></tr>
             <tr><td>gz / bz2 / xz / zst</td><td>✓</td><td>—</td><td>—</td><td>—</td></tr>

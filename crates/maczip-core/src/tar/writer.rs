@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 
 const BLOCK: usize = 512;
 
-fn put_octal(field: &mut [u8], value: u64) {
+pub(super) fn put_octal(field: &mut [u8], value: u64) {
     // 末尾留一个 NUL，前面用 0 补齐
     let width = field.len() - 1;
     let text = format!("{value:0width$o}");
@@ -17,7 +17,7 @@ fn put_octal(field: &mut [u8], value: u64) {
 }
 
 /// 把路径拆成 ustar 的 prefix(≤155) 和 name(≤100)；拆不开返回 None。
-fn split_name(path: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(super) fn split_name(path: &[u8]) -> Option<(&[u8], &[u8])> {
     if path.len() <= 100 {
         return Some((&[], path));
     }
@@ -32,7 +32,7 @@ fn split_name(path: &[u8]) -> Option<(&[u8], &[u8])> {
     None
 }
 
-fn header(name: &[u8], prefix: &[u8], item_mode: u32, size: u64, mtime: i64, typeflag: u8, link: &[u8]) -> [u8; BLOCK] {
+pub(super) fn header(name: &[u8], prefix: &[u8], item_mode: u32, size: u64, mtime: i64, typeflag: u8, link: &[u8]) -> [u8; BLOCK] {
     let mut h = [0u8; BLOCK];
     h[..name.len().min(100)].copy_from_slice(&name[..name.len().min(100)]);
     put_octal(&mut h[100..108], item_mode as u64 & 0o7777);
@@ -53,7 +53,7 @@ fn header(name: &[u8], prefix: &[u8], item_mode: u32, size: u64, mtime: i64, typ
 }
 
 /// 一条 pax 记录：「长度 键=值\n」，长度包含它自己的位数。
-fn pax_record(key: &str, value: &[u8]) -> Vec<u8> {
+pub(super) fn pax_record(key: &str, value: &[u8]) -> Vec<u8> {
     let base = key.len() + value.len() + 3;
     let mut len = base + 1;
     while len != base + len.to_string().len() {

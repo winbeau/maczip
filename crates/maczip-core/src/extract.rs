@@ -3,6 +3,7 @@
 //! 先解到目标目录下的一个隐藏暂存目录，全部成功后再搬到最终位置；
 //! 出错或取消时删掉暂存目录，不留半成品。符号链接留到最后才建，
 //! 所以包里的链接没法把后面的文件引到目标目录外面去。
+use crate::i18n::tr;
 use crate::error::{Error, Result};
 use crate::model::*;
 use std::fs::{self, File};
@@ -139,7 +140,7 @@ impl EntrySink for DiskSink {
             if !self.strip.is_empty() && entry.path == self.strip {
                 return Ok(false);
             }
-            self.report.skipped.push(format!("{}：路径不安全，已跳过", entry.path));
+            self.report.skipped.push(tr(&format!("{}：路径不安全，已跳过", entry.path)).into_owned());
             return Ok(false);
         };
         if entry.is_dir {
@@ -406,18 +407,19 @@ pub fn extract_to_dir(
         return Ok(report);
     }
     if opts.smart_folder && tops.len() > 1 {
-        let name = if opts.archive_name.is_empty() { "解压结果" } else { &opts.archive_name };
+        let fallback = tr("解压结果");
+        let name = if opts.archive_name.is_empty() { &*fallback } else { &opts.archive_name };
         let wanted = opts.dest.join(fit_component(name));
         match place(&staging.0, &wanted, opts.conflict)? {
             Some(p) => report.outputs.push(p),
-            None => report.skipped.push(format!("{}：已存在，已跳过", wanted.display())),
+            None => report.skipped.push(tr(&format!("{}：已存在，已跳过", wanted.display())).into_owned()),
         }
     } else {
         for top in tops {
             let wanted = opts.dest.join(top.file_name().unwrap());
             match place(&top, &wanted, opts.conflict)? {
                 Some(p) => report.outputs.push(p),
-                None => report.skipped.push(format!("{}：已存在，已跳过", wanted.display())),
+                None => report.skipped.push(tr(&format!("{}：已存在，已跳过", wanted.display())).into_owned()),
             }
         }
     }

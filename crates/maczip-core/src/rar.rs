@@ -58,7 +58,9 @@ pub fn volume_paths(path: &Path) -> Vec<PathBuf> {
         return out;
     }
     // 用户点开的是 .r00 这类：回到 .rar 重新找
-    if lower.len() > 4 && lower[lower.len() - 4..].starts_with(".r") && lower[lower.len() - 2..].bytes().all(|b| b.is_ascii_digit()) {
+    // 按字节看结尾，免得中文名字被从一个字的中间切开
+    let tail = lower.as_bytes();
+    if tail.len() > 4 && tail[tail.len() - 4..].starts_with(b".r") && tail[tail.len() - 2..].iter().all(|b| b.is_ascii_digit()) {
         let base = &name[..name.len() - 4];
         for ext in ["rar", "RAR"] {
             let first = dir.join(format!("{base}.{ext}"));

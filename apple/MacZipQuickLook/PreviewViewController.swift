@@ -12,7 +12,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     func preparePreviewOfFile(at url: URL, completionHandler handler: @escaping (Error?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let content = PreviewContent.load(url)
-            Log.preview.notice("预览已准备：\(content.headline, privacy: .public)，\(content.root?.fileCount ?? -1) 个文件，备注：\(content.note ?? "无", privacy: .public)")
+            Log.preview.notice("预览已准备（界面语言 \(UILanguage.code, privacy: .public)）：\(content.headline, privacy: .public)，\(content.root?.fileCount ?? -1) 个文件，备注：\(content.note ?? "无", privacy: .public)")
             DispatchQueue.main.async {
                 let host = NSHostingView(rootView: PreviewView(content: content))
                 host.frame = self.view.bounds
@@ -34,9 +34,10 @@ struct PreviewContent {
 
     /// 读目录。压缩的 tar 要整个扫一遍，太大的话到时间就放弃，只显示基本信息。
     static func load(_ url: URL) -> PreviewContent {
+        syncEngineLanguage()
         let icon = fileIcon(url)
         let fileSize = UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        var content = PreviewContent(name: url.lastPathComponent, icon: icon, headline: "压缩包", detail: Fmt.size(fileSize))
+        var content = PreviewContent(name: url.lastPathComponent, icon: icon, headline: String(localized: "压缩包", bundle: .ui), detail: Fmt.size(fileSize))
         let token = CancelToken()
         let timeout = DispatchWorkItem { token.cancel() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 8, execute: timeout)
@@ -45,21 +46,21 @@ struct PreviewContent {
             let request = OpenRequest(path: url.path, password: nil, encoding: nil, preferEncoding: preferredLegacyEncoding())
             let archive = try Archive.open(request: request, cancel: token)
             let summary = archive.summary()
-            content.headline = "\(ArchiveKind.title(summary.format)) 压缩包"
-            var parts = ["\(summary.fileCount) 个文件"]
-            if summary.dirCount > 0 { parts.append("\(summary.dirCount) 个文件夹") }
-            parts.append("解压后 \(Fmt.size(summary.totalSize))")
-            parts.append("压缩包 \(Fmt.size(max(summary.archiveSize, fileSize)))")
+            content.headline = String(localized: "\(ArchiveKind.title(summary.format)) 压缩包", bundle: .ui)
+            var parts = [String(localized: "\(summary.fileCount) 个文件", bundle: .ui)]
+            if summary.dirCount > 0 { parts.append(String(localized: "\(summary.dirCount) 个文件夹", bundle: .ui)) }
+            parts.append(String(localized: "解压后 \(Fmt.size(summary.totalSize))", bundle: .ui))
+            parts.append(String(localized: "压缩包 \(Fmt.size(max(summary.archiveSize, fileSize)))", bundle: .ui))
             content.detail = parts.joined(separator: " · ")
             var notes: [String] = []
-            if summary.encrypted { notes.append("部分或全部内容已加密") }
-            if summary.volumes > 1 { notes.append("\(summary.volumes) 个分卷") }
+            if summary.encrypted { notes.append(String(localized: "部分或全部内容已加密", bundle: .ui)) }
+            if summary.volumes > 1 { notes.append(String(localized: "\(summary.volumes) 个分卷", bundle: .ui)) }
             content.note = notes.isEmpty ? nil : notes.joined(separator: " · ")
             content.root = Node.build(archive.entries())
         } catch MzError.PasswordRequired, MzError.WrongPassword {
-            content.note = "文件名已加密，输入密码后才能查看内容。请用 MacZip 打开。"
+            content.note = String(localized: "文件名已加密，输入密码后才能查看内容。请用 MacZip 打开。", bundle: .ui)
         } catch MzError.Cancelled {
-            content.note = "这个压缩包需要完整读一遍才能列出内容，预览里不显示。请用 MacZip 打开。"
+            content.note = String(localized: "这个压缩包需要完整读一遍才能列出内容，预览里不显示。请用 MacZip 打开。", bundle: .ui)
         } catch {
             content.note = describe(error)
         }
@@ -120,7 +121,7 @@ struct PreviewView: View {
                         Text(Fmt.time(node.mtime))
                             .foregroundStyle(.secondary)
                             .frame(width: 150, alignment: .trailing)
-                        Text(node.isDir ? "\(node.fileCount) 项" : Fmt.size(node.size))
+                        Text(node.isDir ? String(localized: "\(node.fileCount) 项", bundle: .ui) : Fmt.size(node.size))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .frame(width: 80, alignment: .trailing)
@@ -130,7 +131,7 @@ struct PreviewView: View {
                 .listStyle(.inset(alternatesRowBackgrounds: true))
             } else {
                 Spacer()
-                Text(content.root == nil ? "无法列出内容" : "这个压缩包是空的")
+                Text(content.root == nil ? String(localized: "无法列出内容", bundle: .ui) : String(localized: "这个压缩包是空的", bundle: .ui))
                     .foregroundStyle(.secondary)
                 Spacer()
             }

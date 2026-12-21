@@ -23,6 +23,9 @@ settings:
     DEVELOPMENT_TEAM: ""
     ENABLE_HARDENED_RUNTIME: YES
     GENERATE_INFOPLIST_FILE: NO
+    # 界面文字：源码里写的是中文，编译器把它们列出来，英文译文在 Shared/Localizable.xcstrings 里
+    SWIFT_EMIT_LOC_STRINGS: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     # 静态库默认只有本机架构；要通用二进制先用 build-core.sh --universal，再把这项设成 NO
     ONLY_ACTIVE_ARCH: YES
     DEAD_CODE_STRIPPING: YES
@@ -76,6 +79,8 @@ targets:
       - path: Shared/ArchiveNames.swift
       - path: Shared/Handoff.swift
       - path: Shared/Log.swift
+      - path: Shared/UILanguage.swift
+      - path: Shared/Localizable.xcstrings
     settings:
       base:
         PRODUCT_NAME: MacZipFinder
@@ -94,8 +99,10 @@ targets:
           - "*.entitlements"
       - path: Shared/ArchiveNames.swift
       - path: Shared/Log.swift
+      - path: Shared/UILanguage.swift
       - path: Shared/Common.swift
       - path: Shared/Tree.swift
+      - path: Shared/Localizable.xcstrings
       - path: Generated/maczip_ffi.swift
     settings:
       base:

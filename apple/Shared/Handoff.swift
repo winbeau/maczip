@@ -85,13 +85,13 @@ struct HandoffRequest: Codable, Equatable {
 
     var summary: String {
         switch action {
-        case .extractHere: return "解压到所在文件夹"
-        case .extractToFolder: return "解压到同名文件夹"
-        case .extractChoose: return "解压到指定位置"
-        case .open: return "打开"
-        case .compressZip: return "压缩为 ZIP"
-        case .compress7z: return "压缩为 7z"
-        case .compressChoose: return "压缩"
+        case .extractHere: return String(localized: "解压到所在文件夹", bundle: .ui)
+        case .extractToFolder: return String(localized: "解压到同名文件夹", bundle: .ui)
+        case .extractChoose: return String(localized: "解压到指定位置", bundle: .ui)
+        case .open: return String(localized: "打开", bundle: .ui)
+        case .compressZip: return String(localized: "压缩为 ZIP", bundle: .ui)
+        case .compress7z: return String(localized: "压缩为 7z", bundle: .ui)
+        case .compressChoose: return String(localized: "压缩", bundle: .ui)
         }
     }
 }

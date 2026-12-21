@@ -248,6 +248,46 @@ pub trait Backend: Send {
     fn delete(&mut self, _indices: &[usize], _ctl: &Control) -> Result<()> {
         Err(Error::Unsupported("这种格式不支持删除里面的文件".into()))
     }
+    /// 给包里的文件或文件夹改名（只改名字，不换位置）。`path` 是它现在的包内路径；
+    /// 文件夹在包里可以没有自己的条目，所以这里用路径而不是下标。
+    /// 成功后要重新打开压缩包。能删除的格式都能改名。
+    fn rename(&mut self, _path: &str, _new_name: &str, _ctl: &Control) -> Result<()> {
+        Err(Error::Unsupported("这种格式不支持给里面的文件改名".into()))
+    }
+    /// 把磁盘上的文件和文件夹加进包里的 `dest_dir`（空串是最外层）。包里已有的同名文件被替换。
+    /// 成功后要重新打开压缩包。能删除的格式都能添加。
+    fn add(&mut self, _inputs: &[std::path::PathBuf], _dest_dir: &str, _ctl: &Control) -> Result<()> {
+        Err(Error::Unsupported("这种格式不支持往里面加文件".into()))
+    }
+}
+
+/// 把 `old` 改名成 `new` 以后，`path` 变成什么；不受影响返回 None。
+pub(crate) fn renamed(path: &str, old: &str, new: &str) -> Option<String> {
+    if path == old {
+        return Some(new.to_string());
+    }
+    let rest = path.strip_prefix(old)?;
+    rest.starts_with('/').then(|| format!("{new}{rest}"))
+}
+
+/// 隐藏的 macOS 元数据条目跟着正主改名以后的路径；不受影响返回 None。
+pub(crate) fn renamed_metadata(hidden: &str, old: &str, new: &str) -> Option<String> {
+    let (prefix, inner) = match hidden.strip_prefix("__MACOSX/") {
+        Some(inner) => ("__MACOSX/", inner),
+        None => ("", hidden),
+    };
+    if let Some(moved) = renamed(inner, old, new) {
+        return Some(format!("{prefix}{moved}"));
+    }
+    // `目录/._名字` 属于 `目录/名字`：正主改了名，它的名字也要跟着换
+    let split = |p: &str| p.rfind('/').map(|i| (p[..=i].to_string(), p[i + 1..].to_string())).unwrap_or((String::new(), p.to_string()));
+    let (dir, base) = split(inner);
+    let real = base.strip_prefix("._")?;
+    if format!("{dir}{real}") != old {
+        return None;
+    }
+    let (new_dir, new_base) = split(new);
+    Some(format!("{prefix}{new_dir}._{new_base}"))
 }
 
 /// 被隐藏的 macOS 元数据条目属于哪个真实条目：`__MACOSX/a/._b` 和 `a/._b` 属于 `a/b`，`__MACOSX/a` 属于 `a`。
@@ -473,7 +513,7 @@ pub fn sanitize_path(raw: &str, backslash_is_sep: bool) -> String {
     let text = if backslash_is_sep { raw.replace('\\', "/") } else { raw.to_string() };
     let parts: Vec<&str> = text.split('/').filter(|c| !c.is_empty() && *c != "." && *c != ".." && !c.contains('\0')).collect();
     if parts.is_empty() {
-        "未命名".to_string()
+        crate::i18n::tr("未命名").into_owned()
     } else {
         parts.join("/")
     }

@@ -1,5 +1,5 @@
 //! MacZip 命令行工具 `mz`。
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use maczip_core::{
     archive_stem, collect_inputs, create, extract_to_dir, local_offset_secs, open, select_indices,
     test_archive, unix_to_civil, Conflict, Control, CreateOptions, Error, ExtractOptions, Format,
@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+mod text;
+use text::t;
 
 #[derive(Parser)]
 #[command(name = "mz", about = "MacZip 命令行工具", version)]
@@ -85,6 +88,40 @@ enum Command {
         #[arg(long)]
         encoding: Option<String>,
     },
+    /// 给压缩包里的文件或文件夹改名，并更新压缩包
+    #[command(visible_alias = "rn")]
+    Rename {
+        /// 压缩包路径
+        archive: PathBuf,
+        /// 要改名的包内路径
+        path: String,
+        /// 新名字（只是名字，不带目录）
+        new_name: String,
+        /// 压缩包密码
+        #[arg(short = 'p', long)]
+        password: Option<String>,
+        /// 手动指定包内文件名的编码，如 GB18030
+        #[arg(long)]
+        encoding: Option<String>,
+    },
+    /// 往已有的压缩包里加文件或文件夹（同名文件会被替换），并更新压缩包
+    #[command(visible_alias = "u")]
+    Add {
+        /// 压缩包路径
+        archive: PathBuf,
+        /// 要加进去的文件或文件夹
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// 放到包里的哪个文件夹（默认是最外层）
+        #[arg(long, default_value = "")]
+        into: String,
+        /// 压缩包密码
+        #[arg(short = 'p', long)]
+        password: Option<String>,
+        /// 手动指定包内文件名的编码，如 GB18030
+        #[arg(long)]
+        encoding: Option<String>,
+    },
     /// 创建压缩包
     #[command(visible_alias = "a")]
     Create {
@@ -115,7 +152,9 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    text::init();
+    let matches = text::localize(Cli::command()).get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -144,6 +183,22 @@ fn run(cli: Cli) -> Result<()> {
         } => cmd_extract(&archive, &paths, output, password, encoding, overwrite, skip, no_folder),
         Command::Test { archive, password, encoding } => cmd_test(&archive, password, encoding),
         Command::Delete { archive, paths, password, encoding } => cmd_delete(&archive, &paths, password, encoding),
+        Command::Rename { archive, path, new_name, password, encoding } => {
+            let progress = ProgressLine::new();
+            let mut backend = open(&archive, &open_options(password, encoding), &progress.ctl)?;
+            backend.rename(&path, &new_name, &progress.ctl)?;
+            progress.clear();
+            println!("{}", t(&format!("已改名为 {new_name}")));
+            Ok(())
+        }
+        Command::Add { archive, inputs, into, password, encoding } => {
+            let progress = ProgressLine::new();
+            let mut backend = open(&archive, &open_options(password, encoding), &progress.ctl)?;
+            backend.add(&inputs, &into, &progress.ctl)?;
+            progress.clear();
+            println!("{}", t(&format!("已添加 {} 项", inputs.len())));
+            Ok(())
+        }
         Command::Create {
             dest,
             inputs,
@@ -161,11 +216,11 @@ fn open_options(password: Option<String>, encoding: Option<String>) -> OpenOptio
     OpenOptions { password, encoding, prefer_encoding: String::new() }
 }
 
-fn yes_no(v: bool) -> &'static str {
+fn yes_no(v: bool) -> String {
     if v {
-        "是"
+        t("是")
     } else {
-        "否"
+        t("否")
     }
 }
 
@@ -182,18 +237,13 @@ fn cmd_list(archive: &Path, password: Option<String>, encoding: Option<String>) 
 
     let info = backend.info();
     let entries = backend.entries();
-    let mut summary = format!(
-        "格式：{}  条目：{}  编码：{}",
-        info.format.label(),
-        entries.len(),
-        info.encoding
-    );
+    let mut summary = t(&format!("格式：{}  条目：{}  编码：{}", info.format.label(), entries.len(), info.encoding));
     if info.encoding_detected {
-        summary.push_str("（自动识别）");
+        summary.push_str(&t("（自动识别）"));
     }
-    summary.push_str(&format!("  固实：{}  加密：{}", yes_no(info.solid), yes_no(info.encrypted)));
+    summary.push_str(&t(&format!("  固实：{}  加密：{}", yes_no(info.solid), yes_no(info.encrypted))));
     if info.volumes > 1 {
-        summary.push_str(&format!("  分卷：{}", info.volumes));
+        summary.push_str(&t(&format!("  分卷：{}", info.volumes)));
     }
     println!("{summary}");
 
@@ -236,7 +286,7 @@ fn cmd_extract(
     } else {
         let picked = select_indices(backend.entries(), paths);
         if picked.is_empty() {
-            return Err(Error::Other("压缩包里没有匹配的条目".into()));
+            return Err(Error::Other(t("压缩包里没有匹配的条目")));
         }
         Some(picked)
     };
@@ -258,12 +308,12 @@ fn cmd_extract(
     let report = extract_to_dir(&mut *backend, indices.as_deref(), &opts, &progress.ctl)?;
     progress.clear();
 
-    println!("解压完成：{} 个文件，{} 字节", report.files, report.bytes);
+    println!("{}", t(&format!("解压完成：{} 个文件，{} 字节", report.files, report.bytes)));
     for out in &report.outputs {
         println!("{}", out.display());
     }
     for note in &report.skipped {
-        eprintln!("跳过：{note}");
+        eprintln!("{}", t(&format!("跳过：{note}")));
     }
     Ok(())
 }
@@ -273,7 +323,7 @@ fn cmd_test(archive: &Path, password: Option<String>, encoding: Option<String>) 
     let mut backend = open(archive, &open_options(password, encoding), &progress.ctl)?;
     let files = test_archive(&mut *backend, None, &progress.ctl)?;
     progress.clear();
-    println!("校验通过：{files} 个文件");
+    println!("{}", t(&format!("校验通过：{files} 个文件")));
     Ok(())
 }
 
@@ -282,11 +332,11 @@ fn cmd_delete(archive: &Path, paths: &[String], password: Option<String>, encodi
     let mut backend = open(archive, &open_options(password, encoding), &progress.ctl)?;
     let picked = select_indices(backend.entries(), paths);
     if picked.is_empty() {
-        return Err(maczip_core::Error::Other("压缩包里没有找到要删除的路径".into()));
+        return Err(maczip_core::Error::Other(t("压缩包里没有找到要删除的路径")));
     }
     backend.delete(&picked, &progress.ctl)?;
     progress.clear();
-    println!("已删除 {} 项", picked.len());
+    println!("{}", t(&format!("已删除 {} 项", picked.len())));
     Ok(())
 }
 
@@ -322,7 +372,7 @@ fn cmd_create(
 
     for part in &parts {
         let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
-        println!("{}  {} 字节", part.display(), size);
+        println!("{}", t(&format!("{}  {} 字节", part.display(), size)));
     }
     Ok(())
 }
@@ -333,18 +383,18 @@ fn resolve_format(given: Option<&str>, dest: &Path) -> Result<Format> {
         Some(s) => {
             let s = s.trim().trim_start_matches('.');
             Format::from_file_name(&format!("x.{s}"))
-                .ok_or_else(|| Error::Other(format!("不支持的压缩格式：{s}")))?
+                .ok_or_else(|| Error::Other(t(&format!("不支持的压缩格式：{s}"))))?
         }
         None => {
             let name =
                 dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             Format::from_file_name(&name).ok_or_else(|| {
-                Error::Other(format!("无法从 {} 推断压缩格式，请用 -f 指定", dest.display()))
+                Error::Other(t(&format!("无法从 {} 推断压缩格式，请用 -f 指定", dest.display())))
             })?
         }
     };
     if !fmt.can_create() {
-        return Err(Error::Other(format!("不能创建 {} 格式", fmt.label())));
+        return Err(Error::Other(t(&format!("不能创建 {} 格式", fmt.label()))));
     }
     Ok(fmt)
 }
@@ -353,7 +403,7 @@ fn resolve_format(given: Option<&str>, dest: &Path) -> Result<Format> {
 fn parse_size(text: &str) -> std::result::Result<u64, String> {
     let lower = text.trim().to_ascii_lowercase();
     if lower.is_empty() {
-        return Err("分卷大小不能为空".into());
+        return Err(t("分卷大小不能为空"));
     }
     let (digits, unit) = if let Some(rest) = lower.strip_suffix('k') {
         (rest, 1024u64)
@@ -367,11 +417,11 @@ fn parse_size(text: &str) -> std::result::Result<u64, String> {
     let n: u64 = digits
         .trim()
         .parse()
-        .map_err(|_| format!("无法识别的分卷大小：{text}"))?;
+        .map_err(|_| t(&format!("无法识别的分卷大小：{text}")))?;
     if n == 0 {
-        return Err("分卷大小必须大于 0".into());
+        return Err(t("分卷大小必须大于 0"));
     }
-    n.checked_mul(unit).ok_or_else(|| format!("分卷大小过大：{text}"))
+    n.checked_mul(unit).ok_or_else(|| t(&format!("分卷大小过大：{text}")))
 }
 
 /// 终端上显示单行进度；标准错误不是终端就不输出。

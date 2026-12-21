@@ -9,7 +9,7 @@ final class FinderSync: FIFinderSync {
         super.init()
         watchEverything()
         let canSign = HandoffRequest(action: .open, paths: ["/"]).url()?.query?.contains("&s=") ?? false
-        Log.finder.notice("访达扩展已启动，请求签名可用：\(canSign)")
+        Log.finder.notice("访达扩展已启动，请求签名可用：\(canSign)，界面语言：\(UILanguage.code, privacy: .public)")
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(volumesChanged(_:)), name: NSWorkspace.didMountNotification, object: nil)
         center.addObserver(self, selector: #selector(volumesChanged(_:)), name: NSWorkspace.didUnmountNotification, object: nil)
@@ -44,19 +44,19 @@ final class FinderSync: FIFinderSync {
         if !urls.isEmpty {
             let allArchives = urls.allSatisfy { !$0.hasDirectoryPath && ArchiveNames.isArchive($0.lastPathComponent) }
             if allArchives {
-                add("解压到当前文件夹", "arrow.down.doc", #selector(extractHere(_:)))
-                add("解压到…", "folder.badge.gearshape", #selector(extractChoose(_:)))
-                add("用 \(appName) 打开", "shippingbox", #selector(openInApp(_:)))
+                add(String(localized: "解压到当前文件夹", bundle: .ui), "arrow.down.doc", #selector(extractHere(_:)))
+                add(String(localized: "解压到…", bundle: .ui), "folder.badge.gearshape", #selector(extractChoose(_:)))
+                add(String(localized: "用 \(appName) 打开", bundle: .ui), "shippingbox", #selector(openInApp(_:)))
                 menu.addItem(.separator())
             }
             let name = Self.defaultName(urls)
-            add("压缩为“\(name).zip”", "doc.zipper", #selector(compressZip(_:)))
-            add("压缩为“\(name).7z”", "doc.zipper", #selector(compress7z(_:)))
-            add("压缩…", "slider.horizontal.3", #selector(compressChoose(_:)))
+            add(String(localized: "压缩为“\(name).zip”", bundle: .ui), "doc.zipper", #selector(compressZip(_:)))
+            add(String(localized: "压缩为“\(name).7z”", bundle: .ui), "doc.zipper", #selector(compress7z(_:)))
+            add(String(localized: "压缩…", bundle: .ui), "slider.horizontal.3", #selector(compressChoose(_:)))
         }
         if menuKind == .toolbarItemMenu {
             if !urls.isEmpty { menu.addItem(.separator()) }
-            add("打开 \(appName)", "macwindow", #selector(openInApp(_:)))
+            add(String(localized: "打开 \(appName)", bundle: .ui), "macwindow", #selector(openInApp(_:)))
         }
         return menu.items.isEmpty ? nil : menu
     }
@@ -70,7 +70,7 @@ final class FinderSync: FIFinderSync {
     }
 
     private static func defaultName(_ urls: [URL]) -> String {
-        guard urls.count == 1, let only = urls.first else { return "归档" }
+        guard urls.count == 1, let only = urls.first else { return String(localized: "归档", bundle: .ui) }
         let stem = only.hasDirectoryPath ? only.lastPathComponent : only.deletingPathExtension().lastPathComponent
         return stem.isEmpty ? only.lastPathComponent : stem
     }
@@ -93,7 +93,7 @@ final class FinderSync: FIFinderSync {
     }
 
     override var toolbarItemName: String { appName }
-    override var toolbarItemToolTip: String { "压缩或解压所选的项目" }
+    override var toolbarItemToolTip: String { String(localized: "压缩或解压所选的项目", bundle: .ui) }
     override var toolbarItemImage: NSImage {
         // 自己画的“带拉链的盒子”，和别的压缩软件的按钮区分开
         if let url = Bundle.main.url(forResource: "ToolbarIcon", withExtension: "pdf"), let image = NSImage(contentsOf: url) {

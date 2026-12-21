@@ -1,22 +1,139 @@
-//! 直接修改已有的 zip：删除条目。
+//! 直接修改已有的 zip：删除条目、改名、加进新文件。
 //!
 //! 留下来的条目原样照抄（不解压、不重新压缩，加密的条目也不需要密码），然后重写中央目录。
+//! 改名只改写那个条目的文件头；新文件先单独压成一个临时 zip，再把它的条目原样接到后面。
 //! 新内容先写到同目录的临时文件，全部写完才替换原文件，中途失败或取消不会动到原来的压缩包。
 use super::{find_eocd, SIG_CENTRAL, SIG_EOCD, SIG_EOCD64, SIG_EOCD64_LOCATOR, SIG_LOCAL};
 use crate::archive::{replace_file, TempPath};
 use crate::error::{from_io, Error, Result};
 use crate::model::Control;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-/// 中央目录里的一条记录，原样保留，只在写回时改本地文件头的偏移。
+/// 中央目录里的一条记录，原样保留，只在写回时改本地文件头的偏移（改名时还改名字）。
 struct Central {
     raw: Vec<u8>,
     offset: u64,
     /// 偏移放在 zip64 扩展里时，它在 `raw` 中的位置；否则在固定的 4 字节字段里
     zip64_pos: Option<usize>,
+}
+
+/// Info-ZIP 的“Unicode 路径”扩展：存着旧名字的 UTF-8 写法，改名后必须拿掉，否则别的工具会显示旧名字。
+const EXTRA_UNICODE_PATH: u64 = 0x7075;
+
+/// 去掉扩展区里的 Unicode 路径字段，其余原样保留。
+fn strip_unicode_path(extra: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(extra.len());
+    let mut q = 0;
+    while q + 4 <= extra.len() {
+        let end = q + 4 + le16(extra, q + 2) as usize;
+        if end > extra.len() {
+            break;
+        }
+        if le16(extra, q) != EXTRA_UNICODE_PATH {
+            out.extend_from_slice(&extra[q..end]);
+        }
+        q = end;
+    }
+    out.extend_from_slice(&extra[q..]);
+    out
+}
+
+/// 一条中央目录记录里，zip64 扩展中“偏移”字段的位置（只有主字段写满 0xFFFFFFFF 时才有）。
+/// zip64 扩展里依次是：原始大小、压缩后大小、偏移，各自只在主字段写满时出现。
+fn zip64_offset_pos(raw: &[u8]) -> Option<usize> {
+    let name_len = le16(raw, 28) as usize;
+    let extra_end = (46 + name_len + le16(raw, 30) as usize).min(raw.len());
+    let mut q = 46 + name_len;
+    while q + 4 <= extra_end {
+        let size = le16(raw, q + 2) as usize;
+        if le16(raw, q) == 1 {
+            let mut at = q + 4;
+            if le32(raw, 24) == 0xFFFF_FFFF {
+                at += 8;
+            }
+            if le32(raw, 20) == 0xFFFF_FFFF {
+                at += 8;
+            }
+            return (at + 8 <= (q + 4 + size).min(extra_end)).then_some(at);
+        }
+        q += 4 + size;
+    }
+    None
+}
+
+impl Central {
+    /// 换名字：名字改成 UTF-8 并打上 UTF-8 标志，扩展区去掉旧的 Unicode 路径。
+    fn rename(&mut self, name: &[u8]) -> Result<()> {
+        let old_name = le16(&self.raw, 28) as usize;
+        let old_extra = le16(&self.raw, 30) as usize;
+        let extra = strip_unicode_path(&self.raw[46 + old_name..46 + old_name + old_extra]);
+        if name.len() > 0xFFFF {
+            return Err(Error::Other("名字太长".into()));
+        }
+        let mut raw = self.raw[..46].to_vec();
+        let flags = le16(&raw, 8) as u16 | 0x0800;
+        raw[8..10].copy_from_slice(&flags.to_le_bytes());
+        raw[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        raw[30..32].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+        raw.extend_from_slice(name);
+        raw.extend_from_slice(&extra);
+        raw.extend_from_slice(&self.raw[46 + old_name + old_extra..]);
+        self.raw = raw;
+        self.zip64_pos = if le32(&self.raw, 42) == 0xFFFF_FFFF { zip64_offset_pos(&self.raw) } else { None };
+        Ok(())
+    }
+
+    /// 写入新的本地文件头偏移。4 字节放不下时改用 zip64 扩展。
+    fn set_offset(&mut self, offset: u64) -> Result<()> {
+        if let Some(at) = self.zip64_pos {
+            self.raw[at..at + 8].copy_from_slice(&offset.to_le_bytes());
+            return Ok(());
+        }
+        if offset < 0xFFFF_FFFF {
+            self.raw[42..46].copy_from_slice(&(offset as u32).to_le_bytes());
+            return Ok(());
+        }
+        let name_len = le16(&self.raw, 28) as usize;
+        let extra_len = le16(&self.raw, 30) as usize;
+        let extra_end = 46 + name_len + extra_len;
+        // 已有 zip64 扩展就把偏移接在它后面，没有就新加一个
+        let mut q = 46 + name_len;
+        let mut existing = None;
+        while q + 4 <= extra_end {
+            let size = le16(&self.raw, q + 2) as usize;
+            if le16(&self.raw, q) == 1 {
+                existing = Some((q, size));
+                break;
+            }
+            q += 4 + size;
+        }
+        let (at, grow) = match existing {
+            Some((q, size)) => {
+                self.raw[q + 2..q + 4].copy_from_slice(&((size + 8) as u16).to_le_bytes());
+                let at = q + 4 + size;
+                self.raw.splice(at..at, offset.to_le_bytes());
+                (at, 8)
+            }
+            None => {
+                let mut field = vec![1, 0, 8, 0];
+                field.extend_from_slice(&offset.to_le_bytes());
+                self.raw.splice(extra_end..extra_end, field);
+                (extra_end + 4, 12)
+            }
+        };
+        if extra_len + grow > 0xFFFF {
+            return Err(irregular());
+        }
+        self.raw[30..32].copy_from_slice(&((extra_len + grow) as u16).to_le_bytes());
+        self.raw[42..46].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        let need = (le16(&self.raw, 6) as u16).max(45);
+        self.raw[6..8].copy_from_slice(&need.to_le_bytes());
+        self.zip64_pos = Some(at);
+        Ok(())
+    }
 }
 
 fn le16(b: &[u8], at: usize) -> u64 {
@@ -33,8 +150,20 @@ fn irregular() -> Error {
     Error::Unsupported("这个 zip 的结构不规则，不能直接修改".into())
 }
 
-/// 删掉中央目录里序号在 `remove` 中的条目，原地更新 `path`。
-pub(super) fn remove_records(path: &Path, remove: &HashSet<usize>, ctl: &Control) -> Result<()> {
+/// 读出来的一个 zip：中央目录记录，以及每个条目在文件里占的范围。
+struct Parsed {
+    file: File,
+    records: Vec<Central>,
+    /// 每个条目的结束位置：物理位置上下一个条目的开头（最后一个到中央目录）
+    ends: Vec<u64>,
+    /// 条目按物理位置排的顺序
+    order: Vec<usize>,
+    /// 第一个条目之前的内容（比如自解压程序）有多长
+    prefix: u64,
+    comment: Vec<u8>,
+}
+
+fn parse(path: &Path) -> Result<Parsed> {
     let mut f = File::open(path)?;
     let len = f.metadata()?.len();
     let tail_len = len.min(22 + 65535 + 20);
@@ -74,39 +203,18 @@ pub(super) fn remove_records(path: &Path, remove: &HashSet<usize>, ctl: &Control
         if end > cd.len() || le16(&cd, p + 34) != 0 {
             return Err(irregular());
         }
-        let mut offset = le32(&cd, p + 42);
+        let raw = cd[p..end].to_vec();
+        let mut offset = le32(&raw, 42);
         let mut zip64_pos = None;
         if offset == 0xFFFF_FFFF {
-            // zip64 扩展里依次是：原始大小、压缩后大小、偏移，只有主字段写满 0xFFFFFFFF 的才出现
-            let mut q = p + 46 + name_len;
-            let extra_end = q + extra_len;
-            while q + 4 <= extra_end {
-                let size = le16(&cd, q + 2) as usize;
-                if le16(&cd, q) == 1 {
-                    let mut at = q + 4;
-                    if le32(&cd, p + 24) == 0xFFFF_FFFF {
-                        at += 8;
-                    }
-                    if le32(&cd, p + 20) == 0xFFFF_FFFF {
-                        at += 8;
-                    }
-                    if at + 8 <= (q + 4 + size).min(extra_end) {
-                        offset = le64(&cd, at);
-                        zip64_pos = Some(at - p);
-                    }
-                    break;
-                }
-                q += 4 + size;
-            }
-            if zip64_pos.is_none() {
-                return Err(irregular());
-            }
+            let at = zip64_offset_pos(&raw).ok_or_else(irregular)?;
+            offset = le64(&raw, at);
+            zip64_pos = Some(at);
         }
-        records.push(Central { raw: cd[p..end].to_vec(), offset, zip64_pos });
+        records.push(Central { raw, offset, zip64_pos });
         p = end;
     }
 
-    // 每个条目占的范围：从自己的本地文件头到物理位置上的下一个条目（最后一个到中央目录）
     let mut order: Vec<usize> = (0..records.len()).collect();
     order.sort_by_key(|&i| records[i].offset);
     let mut ends = vec![0u64; records.len()];
@@ -120,54 +228,125 @@ pub(super) fn remove_records(path: &Path, remove: &HashSet<usize>, ctl: &Control
         }
         ends[i] = end;
     }
-    // 第一个条目之前的内容（比如自解压程序）原样保留
     let prefix = order.first().map(|&i| records[i].offset).unwrap_or(0);
-    let kept_bytes: u64 = order.iter().filter(|i| !remove.contains(i)).map(|&i| ends[i] - records[i].offset).sum();
-    ctl.set_total(prefix + kept_bytes);
+    Ok(Parsed { file: f, records, ends, order, prefix, comment })
+}
 
-    let temp = TempPath::beside(path);
-    let mut out = BufWriter::with_capacity(1 << 20, File::create(&temp.0)?);
-    let mut pos = 0u64;
-    let mut buf = vec![0u8; 1 << 20];
-    let mut copy = |from: u64, to: u64, out: &mut BufWriter<File>, pos: &mut u64| -> Result<()> {
-        f.seek(SeekFrom::Start(from))?;
-        let mut left = to - from;
+/// 对一个 zip 做的修改。序号都是中央目录里的序号。
+#[derive(Default)]
+pub(super) struct Edit<'a> {
+    /// 要删掉的条目
+    pub remove: HashSet<usize>,
+    /// 要改名的条目和它们的新名字（包内完整路径，目录以 `/` 结尾）
+    pub rename: HashMap<usize, String>,
+    /// 另一个 zip，它的条目全部接到后面
+    pub append: Option<&'a Path>,
+}
+
+struct Copier<'a> {
+    out: BufWriter<File>,
+    pos: u64,
+    buf: Vec<u8>,
+    ctl: &'a Control,
+}
+
+impl Copier<'_> {
+    fn copy(&mut self, from: &mut File, start: u64, end: u64) -> Result<()> {
+        from.seek(SeekFrom::Start(start))?;
+        let mut left = end - start;
         while left > 0 {
-            ctl.check()?;
-            let want = left.min(buf.len() as u64) as usize;
-            f.read_exact(&mut buf[..want]).map_err(from_io)?;
-            out.write_all(&buf[..want])?;
+            self.ctl.check()?;
+            let want = left.min(self.buf.len() as u64) as usize;
+            from.read_exact(&mut self.buf[..want]).map_err(from_io)?;
+            self.out.write_all(&self.buf[..want])?;
             left -= want as u64;
-            *pos += want as u64;
-            ctl.advance(want as u64);
+            self.pos += want as u64;
+            self.ctl.advance(want as u64);
         }
         Ok(())
-    };
-    copy(0, prefix, &mut out, &mut pos)?;
-    let mut moved = vec![0u64; records.len()];
-    for &i in &order {
-        if remove.contains(&i) {
-            continue;
-        }
-        moved[i] = pos;
-        copy(records[i].offset, ends[i], &mut out, &mut pos)?;
     }
 
-    let cd_start = pos;
-    let mut kept = 0u64;
-    for (i, rec) in records.iter_mut().enumerate() {
-        if remove.contains(&i) {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.out.write_all(bytes)?;
+        self.pos += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// 抄一个条目，但把本地文件头里的名字换掉。数据部分原样照抄。
+    fn copy_renamed(&mut self, from: &mut File, start: u64, end: u64, name: &[u8]) -> Result<()> {
+        let mut fixed = [0u8; 30];
+        from.seek(SeekFrom::Start(start))?;
+        from.read_exact(&mut fixed).map_err(from_io)?;
+        let old_name = le16(&fixed, 26);
+        let mut extra = vec![0u8; le16(&fixed, 28) as usize];
+        from.seek(SeekFrom::Start(start + 30 + old_name))?;
+        from.read_exact(&mut extra).map_err(from_io)?;
+        let data = start + 30 + old_name + extra.len() as u64;
+        if data > end {
+            return Err(irregular());
+        }
+        let extra = strip_unicode_path(&extra);
+        let flags = le16(&fixed, 6) as u16 | 0x0800;
+        fixed[6..8].copy_from_slice(&flags.to_le_bytes());
+        fixed[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        fixed[28..30].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+        self.write(&fixed)?;
+        self.write(name)?;
+        self.write(&extra)?;
+        self.copy(from, data, end)
+    }
+}
+
+/// 按 `edit` 修改 `path` 这个 zip。新内容先写到旁边的临时文件，全部写完才替换原文件。
+pub(super) fn rewrite(path: &Path, edit: &Edit, ctl: &Control) -> Result<()> {
+    let mut main = parse(path)?;
+    let mut extra = match edit.append {
+        Some(p) => Some(parse(p)?),
+        None => None,
+    };
+    let kept_bytes: u64 =
+        main.order.iter().filter(|i| !edit.remove.contains(i)).map(|&i| main.ends[i] - main.records[i].offset).sum();
+    let added_bytes: u64 =
+        extra.as_ref().map(|x| x.order.iter().map(|&i| x.ends[i] - x.records[i].offset).sum()).unwrap_or(0);
+    ctl.set_total(main.prefix + kept_bytes + added_bytes);
+
+    let temp = TempPath::beside(path);
+    let out = BufWriter::with_capacity(1 << 20, File::create(&temp.0)?);
+    let mut w = Copier { out, pos: 0, buf: vec![0u8; 1 << 20], ctl };
+    w.copy(&mut main.file, 0, main.prefix)?;
+    for &i in &main.order {
+        if edit.remove.contains(&i) {
             continue;
         }
-        // 新偏移不会比原来大，所以原来放得下的字段现在也放得下
-        match rec.zip64_pos {
-            Some(at) => rec.raw[at..at + 8].copy_from_slice(&moved[i].to_le_bytes()),
-            None => rec.raw[42..46].copy_from_slice(&(moved[i] as u32).to_le_bytes()),
+        let (start, end) = (main.records[i].offset, main.ends[i]);
+        let at = w.pos;
+        match edit.rename.get(&i) {
+            Some(name) => {
+                w.copy_renamed(&mut main.file, start, end, name.as_bytes())?;
+                main.records[i].rename(name.as_bytes())?;
+            }
+            None => w.copy(&mut main.file, start, end)?,
         }
-        out.write_all(&rec.raw)?;
-        pos += rec.raw.len() as u64;
+        main.records[i].set_offset(at)?;
+    }
+    if let Some(x) = extra.as_mut() {
+        for &i in &x.order {
+            let at = w.pos;
+            w.copy(&mut x.file, x.records[i].offset, x.ends[i])?;
+            x.records[i].set_offset(at)?;
+        }
+    }
+
+    let cd_start = w.pos;
+    let mut kept = 0u64;
+    let main_records = main.records.iter().enumerate().filter(|(i, _)| !edit.remove.contains(i)).map(|(_, r)| r);
+    for rec in main_records.chain(extra.iter().flat_map(|x| x.records.iter())) {
+        w.out.write_all(&rec.raw)?;
+        w.pos += rec.raw.len() as u64;
         kept += 1;
     }
+    let (mut out, pos) = (w.out, w.pos);
+    let comment = main.comment;
     let cd_len = pos - cd_start;
     if kept >= 0xFFFF || cd_len >= 0xFFFF_FFFF || cd_start >= 0xFFFF_FFFF {
         let eocd64 = pos;

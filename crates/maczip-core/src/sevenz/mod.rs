@@ -572,6 +572,23 @@ fn discard(r: &mut dyn Read, mut n: u64, ctl: &Control) -> Result<()> {
 }
 
 impl SevenZBackend {
+    /// 按 `edit` 重新打包这个 7z，沿用原来的密码和“加密文件名”设置。
+    fn rebuild(&mut self, edit: crate::archive::Rebuild, ctl: &Control) -> Result<()> {
+        if self.source.parts.len() != 1 {
+            return Err(Error::Unsupported("分卷的 7z 不能直接修改".into()));
+        }
+        if self.info.encrypted && self.password.is_none() {
+            return Err(Error::PasswordRequired);
+        }
+        let mut opts = CreateOptions::new(Format::SevenZ);
+        if self.info.encrypted {
+            opts.password = self.password.clone();
+            opts.encrypt_names = self.header_encrypted;
+        }
+        let path = self.source.parts[0].0.clone();
+        crate::archive::rebuild(self, &path, edit, &opts, ctl)
+    }
+
     pub fn open(source: Source, opts: &OpenOptions) -> Result<SevenZBackend> {
         let mut r = source.reader();
         let mut start = [0u8; 32];
@@ -784,19 +801,19 @@ impl Backend for SevenZBackend {
     }
     /// 7z 默认是固实压缩，删除条目要把留下的内容解出来重新打包。
     fn delete(&mut self, indices: &[usize], ctl: &Control) -> Result<()> {
-        if !self.can_delete() {
-            return Err(Error::Unsupported("分卷的 7z 不能直接修改".into()));
+        let edit = crate::archive::Rebuild { remove: indices.to_vec(), ..Default::default() };
+        self.rebuild(edit, ctl)
+    }
+    fn rename(&mut self, path: &str, new_name: &str, ctl: &Control) -> Result<()> {
+        let (old, new) = crate::archive::plan_rename(&self.entries, path, new_name)?;
+        if old == new {
+            return Ok(());
         }
-        if self.info.encrypted && self.password.is_none() {
-            return Err(Error::PasswordRequired);
-        }
-        let mut opts = CreateOptions::new(Format::SevenZ);
-        if self.info.encrypted {
-            opts.password = self.password.clone();
-            opts.encrypt_names = self.header_encrypted;
-        }
-        let path = self.source.parts[0].0.clone();
-        crate::archive::rebuild_without(self, &path, indices, &opts, ctl)
+        self.rebuild(crate::archive::Rebuild { rename: Some((old, new)), ..Default::default() }, ctl)
+    }
+    fn add(&mut self, inputs: &[std::path::PathBuf], dest_dir: &str, ctl: &Control) -> Result<()> {
+        let plan = crate::archive::plan_add(&self.entries, inputs, dest_dir, ctl)?;
+        self.rebuild(crate::archive::Rebuild { remove: plan.replaced, add: plan.items, ..Default::default() }, ctl)
     }
     fn entries(&self) -> &[Entry] {
         &self.entries

@@ -96,7 +96,7 @@ final class TasksWindow: NSObject, NSWindowDelegate {
     func show() {
         guard !Debug.headless else { return }
         if window == nil {
-            let w = WindowFactory.make(TasksView(), title: "任务", style: [.titled, .closable, .resizable, .fullSizeContentView])
+            let w = WindowFactory.make(TasksView(), title: String(localized: "任务"), style: [.titled, .closable, .resizable, .fullSizeContentView])
             w.setContentSize(NSSize(width: 440, height: 220))
             w.delegate = self
             // 放在屏幕右上角，不挡住正在看的窗口
@@ -135,7 +135,7 @@ final class CompressWindows: NSObject, NSWindowDelegate {
         let model = CompressModel(inputs: inputs)
         var window: NSWindow?
         let view = CompressView(model: model) { window?.close() }
-        let w = WindowFactory.make(view, title: "新建压缩包", style: [.titled, .closable, .fullSizeContentView])
+        let w = WindowFactory.make(view, title: String(localized: "新建压缩包"), style: [.titled, .closable, .fullSizeContentView])
         w.delegate = self
         w.center()
         window = w
@@ -158,7 +158,7 @@ final class SettingsWindow {
 
     func show() {
         if window == nil {
-            let w = WindowFactory.make(SettingsView(), title: "设置", style: [.titled, .closable, .miniaturizable, .fullSizeContentView])
+            let w = WindowFactory.make(SettingsView(), title: String(localized: "设置"), style: [.titled, .closable, .miniaturizable, .fullSizeContentView])
             w.center()
             window = w
         }

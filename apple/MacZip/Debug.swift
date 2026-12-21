@@ -9,6 +9,12 @@ import AppKit
 ///       不开窗口，走一遍和界面相同的 Swift 流程，把结果打印出来。
 ///   MacZip --snapshot <目录> [压缩包…]
 ///       打开各个窗口，把内容画成 PNG 存到目录里，然后退出。玻璃材质画不出来，只能看布局。
+///   MacZip --uitest paste <压缩包> [包内文件夹]
+///       打开压缩包窗口，像按 ⌘V 一样把“粘贴”动作发给当前窗口，等压缩包更新完后列出内容。
+///       用来确认菜单里的“粘贴”确实能送到压缩包窗口；剪贴板里要先有在访达里拷贝的文件。
+///   MacZip --uitest rename <压缩包> <包内路径> <新名字>
+///       打开压缩包窗口，选中那一项，依次验证：菜单“重命名”后在行上出现输入框、按 Esc 不改动、
+///       点一下名字进入编辑、输入新名字回车后压缩包更新。
 @MainActor
 enum Debug {
     private(set) static var headless = false
@@ -22,6 +28,15 @@ enum Debug {
                 let ok = await selftest(Array(args[(i + 1)...]))
                 exit(ok ? 0 : 1)
             }
+            return true
+        }
+        if let i = args.firstIndex(of: "--uitest"), args.count > i + 2, args[i + 1] == "paste" {
+            let folder = args.count > i + 3 ? args[i + 3].components(separatedBy: "/").filter { !$0.isEmpty } : []
+            Task { exit(await pasteTest(URL(fileURLWithPath: args[i + 2]), folder: folder) ? 0 : 1) }
+            return true
+        }
+        if let i = args.firstIndex(of: "--uitest"), args.count > i + 4, args[i + 1] == "rename" {
+            Task { exit(await renameTest(URL(fileURLWithPath: args[i + 2]), path: args[i + 3], to: args[i + 4]) ? 0 : 1) }
             return true
         }
         if let i = args.firstIndex(of: "--snapshot"), args.count > i + 1 {
@@ -85,6 +100,35 @@ enum Debug {
                 print("失败：\(describe(error))")
                 return false
             }
+        case "rename" where args.count >= 4:
+            // rename <压缩包> <包内路径> <新名字>：走界面上“重命名”用的同一条路径（不弹输入框）
+            do {
+                let session = try ArchiveSession.open(url: URL(fileURLWithPath: args[1]), password: nil, encoding: nil)
+                let old = (args[2] as NSString).lastPathComponent
+                let ok = await Operations.rename(session: session, path: args[2], from: old, to: args[3], window: nil)
+                _ = report(JobCenter.shared.jobs.first)
+                return ok
+            } catch {
+                print("失败：\(describe(error))")
+                return false
+            }
+        case "add" where args.count >= 4:
+            // add <压缩包> <包内文件夹，最外层写 /> <文件…>：走界面上“添加/粘贴”用的同一条路径
+            do {
+                let session = try ArchiveSession.open(url: URL(fileURLWithPath: args[1]), password: nil, encoding: nil)
+                let folder = args[2].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let ok = await Operations.add(session: session, urls: args[3...].map { URL(fileURLWithPath: $0) }, into: folder, window: nil)
+                _ = report(JobCenter.shared.jobs.first)
+                return ok
+            } catch {
+                print("失败：\(describe(error))")
+                return false
+            }
+        case "language" where args.count >= 2:
+            // language <system|zh-Hans|en>：和设置里选语言相同（要重新打开应用才生效）
+            AppLanguage.set(args[1])
+            print("已记下：\(AppLanguage.choice)；这次运行用的是 \(AppLanguage.current)")
+            return true
         case "docicons" where args.count >= 2:
             // build：只把默认图标写进包里（构建脚本用）；apply <预设|custom>：和设置页点一下相同；refresh：刷新访达里的图标；
             // import <图片>：导入并换上；sheet <目录>：把每套预设画成 PNG 方便检查
@@ -152,6 +196,125 @@ enum Debug {
             print("用法见 Debug.swift")
             return false
         }
+    }
+
+    private static func wait(_ what: String, _ done: () -> Bool) async -> Bool {
+        for _ in 0..<300 {
+            if done() { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        print("等不到：\(what)")
+        return false
+    }
+
+    private static func views<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] {
+        guard let view else { return [] }
+        return (view as? T).map { [$0] } ?? [] + view.subviews.flatMap { views(type, in: $0) }
+    }
+
+    private static func renameTest(_ url: URL, path: String, to newName: String) async -> Bool {
+        var parts = path.components(separatedBy: "/").filter { !$0.isEmpty }
+        guard let name = parts.popLast() else { return false }
+        BrowserWindows.shared.show(url)
+        NSApp.activate(ignoringOtherApps: true)
+        guard let model = BrowserWindows.shared.models.first, await wait("压缩包打开", { model.phase == .ready }) else { return false }
+        if !parts.isEmpty { model.go(to: parts) }
+        guard await wait("窗口成为当前窗口", { BrowserWindows.shared.front === model }) else { return false }
+        // 在列表里选中这一行，和用鼠标点一下一样
+        guard let table = views(NSTableView.self, in: model.window?.contentView).first,
+              await wait("列表显示出“\(name)”", { model.rows.contains { $0.name == name } && table.numberOfRows == model.rows.count }),
+              let row = model.rows.firstIndex(where: { $0.name == name }) else { return false }
+        // 刚进入文件夹时列表可能还没换成新内容，所以选到对为止
+        guard await wait("选中“\(name)”", {
+            if model.selection.map(\.name) != [name] { table.selectRowIndexes([row], byExtendingSelection: false) }
+            return model.selection.map(\.name) == [name]
+        }) else { return false }
+let action = #selector(AppDelegate.renameSelected)
+        let menu = NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.items.contains { $0.action == action } }
+        menu?.update()
+        let item = menu?.items.first { $0.action == action }
+        print("菜单项“\(item?.title ?? "?")”，可用：\(item?.isEnabled ?? false)")
+        /// 正在行上编辑名字时，窗口的焦点是那个输入框的编辑器
+        func editor() -> NSTextView? {
+            guard let view = model.window?.firstResponder as? NSTextView, view.isFieldEditor,
+                  let field = view.delegate as? NSTextField, field.isDescendant(of: table) else { return nil }
+            return view
+        }
+        func describe(_ view: NSTextView) -> String {
+            "输入框里是“\(view.string)”，预先选中“\((view.string as NSString).substring(with: view.selectedRange()))”"
+        }
+
+        // 一、菜单“重命名”→ 改几个字 → Esc：什么都不该变
+        guard NSApp.sendAction(action, to: item?.target, from: item), await wait("行上出现输入框", { editor() != nil }), let first = editor() else { return false }
+        print("没有弹出对话框：\(model.window?.attachedSheet == nil)；\(describe(first))")
+        first.insertText("不要这个名字", replacementRange: first.selectedRange())
+        first.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        guard await wait("Esc 后退出编辑", { editor() == nil }) else { return false }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        print("按 Esc 后：名字仍是“\(model.rows[row].name)”，没有产生任务：\(JobCenter.shared.jobs.isEmpty)，焦点回到列表：\(model.window?.firstResponder === table)")
+        guard JobCenter.shared.jobs.isEmpty, model.rows[row].name == name else { return false }
+
+        // 二、像访达那样点一下已选中那一项的名字，等一会儿进入编辑
+        guard let owner = (table as? ArchiveTableView)?.owner, let rect = owner.nameRect(row: row), let window = model.window else { return false }
+        func click(_ type: NSEvent.EventType, count: Int) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                               eventNumber: 0, clickCount: count, pressure: 1)
+        }
+        guard let down = click(.leftMouseDown, count: 1), let up = click(.leftMouseUp, count: 1) else { return false }
+        NSApp.postEvent(up, atStart: false)
+        table.mouseDown(with: down)
+        guard await wait("点名字后进入编辑", { editor() != nil }), let second = editor() else { return false }
+        print("点一下名字后：\(describe(second))")
+
+        // 三、输入新名字，回车
+        second.selectAll(nil)
+        second.insertText(newName, replacementRange: second.selectedRange())
+        second.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        guard await wait("改名有结果", {
+            model.window?.attachedSheet != nil || (!model.busy && JobCenter.shared.jobs.contains { !$0.isRunning })
+        }) else { return false }
+        if let sheet = model.window?.attachedSheet {
+            // 没改成：应该只有压缩包窗口上的这一个提示，任务窗口不出现
+            let texts = views(NSTextField.self, in: sheet.contentView).map(\.stringValue).filter { !$0.isEmpty }
+            let others = NSApp.windows.filter { $0.isVisible && $0 !== model.window && $0 !== sheet }.map(\.title)
+            print("提示框：\(texts)")
+            print("任务列表里的条数：\(JobCenter.shared.jobs.count)；其他可见窗口：\(others)")
+            views(NSButton.self, in: sheet.contentView).first { $0.keyEquivalent == "\r" }?.performClick(nil)
+            guard await wait("提示框关闭", { model.window?.attachedSheet == nil && !model.busy && model.phase == .ready }) else { return false }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            print("当前文件夹里现在有：\(model.rows.map { $0.name + ($0.isDir ? "/" : "") })；选中：\(model.selection.map(\.name))")
+            return JobCenter.shared.jobs.isEmpty && others.isEmpty && model.rows.contains { $0.name == name }
+        }
+        guard await wait("更新完成", { !model.busy && model.phase == .ready }) else { return false }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        print("任务：\(JobCenter.shared.jobs.first.map { "\($0.title) → \($0.state)" } ?? "无")")
+        print("当前文件夹里现在有：\(model.rows.map { $0.name + ($0.isDir ? "/" : "") })；选中：\(model.selection.map(\.name))")
+        if case .done = JobCenter.shared.jobs.first?.state { return true }
+        return false
+    }
+
+    private static func pasteTest(_ url: URL, folder: [String]) async -> Bool {
+        BrowserWindows.shared.show(url)
+        NSApp.activate(ignoringOtherApps: true)
+        guard let model = BrowserWindows.shared.models.first, await wait("压缩包打开", { model.phase == .ready }) else { return false }
+        if !folder.isEmpty { model.go(to: folder) }
+        guard await wait("窗口成为当前窗口", { BrowserWindows.shared.front === model }) else { return false }
+        // 编辑菜单里的“粘贴”这时该是可用的
+        let edit = NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.items.contains { $0.action == #selector(NSText.paste(_:)) } }
+        edit?.update()
+        let item = edit?.items.first { $0.action == #selector(NSText.paste(_:)) }
+        print("剪贴板里的文件：\(BrowserModel.clipboardFiles().map(\.lastPathComponent))")
+        print("菜单项“\(item?.title ?? "?")”快捷键 ⌘\(item?.keyEquivalent ?? "?")，可用：\(item?.isEnabled ?? false)")
+        // 和菜单项、⌘V 走的是同一条路：不指定目标，沿着响应链找能处理“粘贴”的对象
+        let handled = NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: item)
+        print("“粘贴”有对象接手：\(handled)")
+        guard handled, await wait("开始更新", { model.busy || !JobCenter.shared.jobs.isEmpty }),
+              await wait("更新完成", { !model.busy && model.phase == .ready }) else { return false }
+        print("任务：\(JobCenter.shared.jobs.first.map { "\($0.title) → \($0.state)" } ?? "无")")
+        print("当前文件夹“\(model.currentDirectory.path)”里现在有：\(model.rows.map { $0.name + ($0.isDir ? "/" : "") })")
+        if case .done = JobCenter.shared.jobs.first?.state { return true }
+        return false
     }
 
     private static func snapshot(to dir: URL, archives: [URL]) {

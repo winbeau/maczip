@@ -195,7 +195,7 @@ final class BrowserModel: ObservableObject {
         let nodes = selection
         guard let session, !nodes.isEmpty, let dest = Operations.destination(for: url, forceAsk: ask) else { return }
         let plan = Self.plan(for: nodes)
-        let title = nodes.count == 1 ? "解压“\(nodes[0].name)”" : "解压 \(nodes.count) 项"
+        let title = nodes.count == 1 ? String(localized: "解压“\(nodes[0].name)”") : String(localized: "解压 \(nodes.count) 项")
         Task {
             await Operations.extract(
                 url: url, session: session,
@@ -218,17 +218,17 @@ final class BrowserModel: ObservableObject {
         guard let session, canDelete, !busy, !nodes.isEmpty else { return }
         let plan = Self.plan(for: nodes)
         guard !plan.indices.isEmpty else { return }
-        let what = nodes.count == 1 ? "“\(nodes[0].name)”" : "这 \(nodes.count) 项"
-        var note = "压缩包文件会被直接更新，这个操作不能撤销。"
+        let what = nodes.count == 1 ? "“\(nodes[0].name)”" : String(localized: "这 \(nodes.count) 项")
+        var note = String(localized: "压缩包文件会被直接更新，这个操作不能撤销。")
         if let format = summary?.format {
             if format == .sevenZ {
-                note += "\n\n7z 是把文件连在一起压缩的，删除后需要把留下的内容重新打包，大的压缩包要等一会儿。"
+                note += String(localized: "\n\n7z 是把文件连在一起压缩的，删除后需要把留下的内容重新打包，大的压缩包要等一会儿。")
             } else if format != .zip, format != .tar {
-                note += "\n\n删除后会把整个压缩包重新压缩一遍。"
+                note += String(localized: "\n\n删除后会把整个压缩包重新压缩一遍。")
             }
         }
         Task {
-            guard await Prompts.confirm("要从“\(url.lastPathComponent)”里删除\(what)吗？", note, action: "删除", window: window) else { return }
+            guard await Prompts.confirm(String(localized: "要从“\(url.lastPathComponent)”里删除\(what)吗？"), note, action: String(localized: "删除"), window: window) else { return }
             busy = true
             let ok = await Operations.delete(session: session, indices: plan.indices, count: nodes.count, window: window)
             busy = false
@@ -237,6 +237,84 @@ final class BrowserModel: ObservableObject {
                 await load(encoding: session.encoding)
             }
         }
+    }
+
+    // MARK: 添加和改名
+
+    /// 现在能不能改这个压缩包（删除、添加、改名共用）。
+    var canEdit: Bool { phase == .ready && canDelete && !busy }
+
+    /// 剪贴板里能粘贴进压缩包的东西：在访达里拷贝的文件和文件夹。
+    static func clipboardFiles() -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
+        return urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// ⌘V：把访达里拷贝的文件粘贴进当前所在的文件夹。
+    func pasteFromClipboard() {
+        let urls = Self.clipboardFiles()
+        guard canEdit, !urls.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        addFiles(urls)
+    }
+
+    /// 工具栏和菜单里的“添加文件…”。
+    func chooseAndAdd() {
+        guard canEdit else { return }
+        let urls = Prompts.chooseAdditions(for: url.lastPathComponent)
+        if !urls.isEmpty { addFiles(urls) }
+    }
+
+    /// 把磁盘上的文件和文件夹加进压缩包并更新压缩包文件。不给 `folder` 就加到当前所在的文件夹。
+    func addFiles(_ urls: [URL], into folder: Node? = nil) {
+        guard let session, canEdit else { return }
+        let target = folder ?? currentDirectory
+        // 压缩包不能加进它自己
+        let inputs = urls.filter { $0.standardizedFileURL != url.standardizedFileURL }
+        guard !inputs.isEmpty else { return }
+        let existing = Set(target.children.map { $0.name.precomposedStringWithCanonicalMapping.lowercased() })
+        let clashes = inputs.map(\.lastPathComponent).filter { existing.contains($0.precomposedStringWithCanonicalMapping.lowercased()) }
+        Task {
+            if !clashes.isEmpty {
+                let title = clashes.count == 1
+                    ? String(localized: "压缩包里已经有“\(clashes[0])”了，要替换吗？")
+                    : String(localized: "压缩包里已经有 \(clashes.count) 个同名的项目了，要替换吗？")
+                let note = String(localized: "同名的文件会换成新的，同名的文件夹会合并在一起。压缩包文件会被直接更新，这个操作不能撤销。")
+                guard await Prompts.confirm(title, note, action: String(localized: "替换"), window: window) else { return }
+            }
+            busy = true
+            let ok = await Operations.add(session: session, urls: inputs, into: target.path, window: window)
+            busy = false
+            if ok || FileManager.default.fileExists(atPath: url.path) {
+                await load(encoding: session.encoding)
+            }
+        }
+    }
+
+    /// 给选中的那一个文件或文件夹改名。
+/// 列表注册进来的动作：让选中的那一行进入改名状态（像访达那样直接在行上改）。
+    var beginInlineRename: (() -> Void)?
+
+    func renameSelection() {
+        guard session != nil, canEdit, selection.count == 1 else { return }
+        beginInlineRename?()
+    }
+
+    /// 在行上改完名字、按下回车后调用。名字没变或改不成时返回 false。
+    func rename(_ node: Node, to entered: String) async -> Bool {
+        guard let session, canEdit else { return false }
+        let name = entered.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        guard !name.isEmpty, name != node.name else { return false }
+        busy = true
+        let ok = await Operations.rename(session: session, path: node.path, from: node.name, to: name, window: window)
+        busy = false
+        if ok || FileManager.default.fileExists(atPath: url.path) {
+            await load(encoding: session.encoding)
+        }
+        return ok
     }
 
     func test() {
@@ -252,7 +330,7 @@ final class BrowserModel: ObservableObject {
 
     private func scratchDirectory() -> URL {
         if previewRoot == nil {
-            previewRoot = FileManager.default.temporaryDirectory.appendingPathComponent("MacZip-预览-\(UUID().uuidString)", isDirectory: true)
+            previewRoot = FileManager.default.temporaryDirectory.appendingPathComponent("MacZip-预览-\(UUID().uuidString)", isDirectory: true)   // i18n:skip
         }
         previewCounter += 1
         return previewRoot!.appendingPathComponent("\(previewCounter)", isDirectory: true)
@@ -263,14 +341,14 @@ final class BrowserModel: ObservableObject {
         guard let session, !nodes.isEmpty else { return [] }
         let size = nodes.reduce(UInt64(0)) { $0 + $1.size }
         if size > 1 << 30 {
-            let go = await Prompts.confirm("要预览的内容有 \(Fmt.size(size))", "预览前需要先把它解压到临时位置。", action: "继续", window: window)
+            let go = await Prompts.confirm(String(localized: "要预览的内容有 \(Fmt.size(size))"), String(localized: "预览前需要先把它解压到临时位置。"), action: String(localized: "继续"), window: window)
             if !go { return [] }
         }
         let plan = Self.plan(for: nodes)
         let dir = scratchDirectory()
         let result = await Operations.extract(
             url: url, session: session,
-            spec: .init(indices: plan.indices, stripPrefix: plan.strip, dest: dir, smartFolder: false, reveal: false, quiet: true, conflict: .overwrite, title: "准备预览"),
+            spec: .init(indices: plan.indices, stripPrefix: plan.strip, dest: dir, smartFolder: false, reveal: false, quiet: true, conflict: .overwrite, title: String(localized: "准备预览")),
             window: window
         )
         guard result != nil else { return [] }
@@ -324,7 +402,7 @@ final class DragBatch: @unchecked Sendable {
         let plan = BrowserModel.plan(for: nodes)
         indices = plan.indices
         strip = plan.strip
-        title = nodes.count == 1 ? "取出“\(nodes[0].name)”" : "取出 \(nodes.count) 项"
+        title = nodes.count == 1 ? String(localized: "取出“\(nodes[0].name)”") : String(localized: "取出 \(nodes.count) 项")
     }
 
     /// 把 `path` 对应的项目放到 `destination`。在后台线程上调用，会阻塞到解压完成。
@@ -343,12 +421,12 @@ final class DragBatch: @unchecked Sendable {
             let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
             let request = ExtractRequest(dest: dir.path, smartFolder: false, conflict: .overwrite, stripPrefix: strip)
             let result = try session.archive.extract(indices: indices, request: request, listener: job, cancel: job.token)
-            job.finish(.done("已取出 \(result.files) 个文件"))
+            job.finish(.done(String(localized: "已取出 \(result.files) 个文件")))
             staged = .success(dir)
             return dir
         } catch {
             if let e = error as? MzError, e.isPasswordProblem {
-                job.finish(.failed("这个压缩包需要密码。请先预览或解压一次，输入密码后再拖出。"))
+                job.finish(.failed(String(localized: "这个压缩包需要密码。请先预览或解压一次，输入密码后再拖出。")))
             } else if case MzError.Cancelled = error {
                 job.finish(.cancelled)
             } else {
@@ -377,10 +455,10 @@ enum Icons {
     }
 
     static func kind(for node: Node) -> String {
-        if node.isDir { return "文件夹" }
-        if node.isSymlink { return "替身" }
+        if node.isDir { return String(localized: "文件夹") }
+        if node.isSymlink { return String(localized: "替身") }
         let ext = (node.name as NSString).pathExtension
         if let type = UTType(filenameExtension: ext), let text = type.localizedDescription { return text }
-        return ext.isEmpty ? "文稿" : "\(ext.uppercased()) 文件"
+        return ext.isEmpty ? String(localized: "文稿") : String(localized: "\(ext.uppercased()) 文件")
     }
 }

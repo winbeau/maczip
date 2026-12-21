@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "maczip-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "maczip-core",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "maczip-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "bzip2",
@@ -761,14 +761,13 @@ dependencies = [
  "rayon",
  "sha1",
  "sha2",
- "thiserror",
  "unicode-normalization",
  "zstd",
 ]
 
 [[package]]
 name = "maczip-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "maczip-core",
  "thiserror",
